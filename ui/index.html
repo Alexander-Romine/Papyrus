@@ -12,7 +12,7 @@
   <!-- Chrome stays hidden until you move the mouse -->
   <header id="topbar">
     <div class="tb-group">
-      <button id="btn-notes" class="ghost icon-only" title="Search your notes (Ctrl+P)">
+      <button id="btn-notes" class="ghost icon-only" title="Notes (Ctrl+P)">
         <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
           <path d="M2.5 3.5h11M2.5 8h11M2.5 12.5h7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
         </svg>
@@ -52,19 +52,41 @@
   <div id="toast" role="status"></div>
   <div id="link-tip" aria-hidden="true"></div>
 
-  <!-- Quick switcher: search everything you've ever written -->
+  <!-- Notes browser: recent-first list with multi-select and trash -->
   <div id="switcher" class="overlay" aria-hidden="true">
-    <div class="panel" role="dialog" aria-label="Search notes">
-      <input id="search" type="text" placeholder="Search everything you've written…" autocomplete="off" spellcheck="false" />
+    <div class="panel sw-panel" role="dialog" aria-label="Notes">
+      <div class="sw-top">
+        <h2 id="sw-title" class="sw-title">Notes</h2>
+        <div class="sw-actions">
+          <button id="btn-select-mode" class="sw-chip" type="button" title="Select multiple notes" aria-pressed="false">
+            <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+              <rect x="2.2" y="2.2" width="11.6" height="11.6" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
+              <path d="M5.2 8.2l2 2 3.8-4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            Select
+          </button>
+          <button id="btn-trash-view" class="sw-chip" type="button" title="View recently deleted notes" aria-pressed="false">Trash<span id="trash-badge" class="trash-badge" hidden></span></button>
+          <button id="sw-close" class="ghost icon-only sw-close" type="button" title="Close (Esc)" aria-label="Close">
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div id="sw-bulk" class="sw-bulk" hidden>
+        <span id="bulk-count" class="bulk-count" aria-live="polite">0 selected</span>
+        <div class="bulk-actions">
+          <button id="btn-select-all" class="sw-chip" type="button">Select all</button>
+          <button id="btn-bulk-primary" class="sw-chip danger" type="button">Delete</button>
+          <button id="btn-bulk-cancel" class="sw-chip" type="button">Done</button>
+        </div>
+      </div>
       <div class="sw-body">
         <ul id="results"></ul>
         <div id="preview" aria-hidden="true"></div>
       </div>
-      <div class="hint">
-        <span><kbd>↑</kbd><kbd>↓</kbd> move</span>
+      <div id="sw-hint" class="hint">
         <span><kbd>Enter</kbd> open</span>
-        <span><kbd>Ctrl</kbd><kbd>D</kbd> pin</span>
-        <span><kbd>Del</kbd> trash</span>
         <span><kbd>Esc</kbd> close</span>
       </div>
     </div>
@@ -143,14 +165,14 @@
         <h3>Shortcuts</h3>
         <div class="sc-grid">
           <div class="sc"><span class="keys"><kbd>Ctrl</kbd><kbd>N</kbd></span><span>New page</span></div>
-          <div class="sc"><span class="keys"><kbd>Ctrl</kbd><kbd>P</kbd></span><span>Search notes</span></div>
-          <div class="sc"><span class="keys"><kbd>Ctrl</kbd><kbd>S</kbd></span><span>Save now</span></div>
+          <div class="sc"><span class="keys"><kbd>Ctrl</kbd><kbd>P</kbd></span><span>Notes</span></div>
           <div class="sc"><span class="keys"><kbd>Ctrl</kbd><kbd>,</kbd></span><span>Settings</span></div>
         </div>
       </section>
     </div>
   </div>
 
+  <script src="slate-tauri.js"></script>
   <script src="slate-http.js"></script>
   <script src="renderer.js"></script>
 </body>

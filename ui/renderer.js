@@ -13,9 +13,19 @@
   const savedFlag = $('saved-flag');
   const toastEl = $('toast');
   const switcher = $('switcher');
-  const searchInput = $('search');
+  const swTitleEl = $('sw-title');
+  const swCloseBtn = $('sw-close');
   const results = $('results');
   const previewEl = $('preview');
+  const swBulkEl = $('sw-bulk');
+  const bulkCountEl = $('bulk-count');
+  const btnSelectMode = $('btn-select-mode');
+  const btnTrashView = $('btn-trash-view');
+  const trashBadgeEl = $('trash-badge');
+  const btnSelectAll = $('btn-select-all');
+  const btnBulkPrimary = $('btn-bulk-primary');
+  const btnBulkCancel = $('btn-bulk-cancel');
+  const swHintEl = $('sw-hint');
   const settingsEl = $('settings');
   const themeGrid = $('theme-grid');
   const folderPathEl = $('folder-path');
@@ -24,15 +34,21 @@
   const wrapEl = $('wrap');
 
   let currentFilePath = null;
+  let docEpoch = 0; // incremented on every note switch so stale saves can't clobber currentFilePath
   let dirty = false;
   let saveTimer = null;
+  let cursorTimer = null;
   let flashTimer = null;
   let topbarTimer = null;
   let toastTimer = null;
-  let searchTimer = null;
   let items = [];
   let selected = 0;
-  let searchToken = 0;
+  let listToken = 0;
+  let selectMode = false;
+  let trashView = false;
+  const checkedPaths = new Set();
+  let lastCheckedIndex = -1;
+  let cursorMap = {};
 
   /* ------------------------------ themes ------------------------------ */
 
@@ -164,6 +180,8 @@
     return localStorage.getItem('slate-theme') || 'light';
   }
 
+  let lastWindowBg = '';
+
   function applyTheme(key) {
     const theme = THEMES.find((t) => t.key === key) || THEMES[0];
     const vars = theme.vars;
@@ -173,7 +191,10 @@
     }
     document.documentElement.dataset.theme = theme.key;
     localStorage.setItem('slate-theme', theme.key);
-    window.slate.setWindowBg(vars['--bg']);
+    if (lastWindowBg !== vars['--bg']) {
+      lastWindowBg = vars['--bg'];
+      window.slate.setWindowBg(vars['--bg']);
+    }
 
     themeGrid.querySelectorAll('.swatch').forEach((el) => {
       el.classList.toggle('sel', el.dataset.theme === theme.key);
@@ -268,13 +289,17 @@
   let typingTurnUntil = 0; // scrolls away from the anchor inside this window = caret reveal
 
   window.addEventListener('scroll', () => {
-    if (window.scrollY === viewAnchorY) return;
-    if (performance.now() >= typingTurnUntil) {
-      viewAnchorY = window.scrollY; // the reader moved the view
-      return;
+    if (window.scrollY !== viewAnchorY) {
+      if (performance.now() >= typingTurnUntil) {
+        viewAnchorY = window.scrollY; // the reader moved the view
+      } else {
+        window.scrollTo(0, viewAnchorY); // a reveal mid-keystroke: undo it
+      }
     }
-    window.scrollTo(0, viewAnchorY); // a reveal mid-keystroke: undo it
-  });
+    if (!switcher.classList.contains('open') && !settingsEl.classList.contains('open')) {
+      scheduleCursorSave();
+    }
+  }, { passive: true });
 
   function holdViewForTyping() {
     if (document.activeElement !== editor) return;
@@ -1061,7 +1086,7 @@
     const tr = linkTip.getBoundingClientRect();
     linkTip.style.left = `${Math.max(8, Math.min(e.clientX + 14, window.innerWidth - tr.width - 8))}px`;
     linkTip.style.top = `${Math.min(e.clientY + 18, window.innerHeight - tr.height - 8)}px`;
-  });
+  }, { passive: true });
 
   // Where a press began, so a drag to select text that happens to end on a
   // link is still a selection — only a still click opens the URL.
@@ -1383,11 +1408,16 @@
   // nothing here ever changes it again. With a selection the numbers count
   // only the highlighted region; a collapsed caret counts the whole note.
   function updateMeta() {
+    const val = editor.value;
+    if (!val) {
+      counts.textContent = '0 words · 0 characters';
+      return;
+    }
     const selStart = editor.selectionStart;
     const selEnd = editor.selectionEnd;
     const selecting = selStart !== selEnd;
-    const raw = selecting ? editor.value.slice(selStart, selEnd) : editor.value;
-    const prose = raw.trim().replace(IMAGE_RE, '');
+    const raw = selecting ? val.slice(selStart, selEnd) : val;
+    const prose = raw.includes('![') ? raw.trim().replace(IMAGE_RE, '') : raw.trim();
     const words = prose ? prose.split(/\s+/).length : 0;
     counts.textContent =
       `${words.toLocaleString()} ${words === 1 ? 'word' : 'words'} · ${raw.length.toLocaleString()} characters`;
@@ -1404,10 +1434,46 @@
     flashTimer = setTimeout(() => savedFlag.classList.remove('show'), 1600);
   }
 
+  function persistCursorNow() {
+    clearTimeout(cursorTimer);
+    cursorTimer = null;
+    if (!currentFilePath || !window.slate.saveCursor) return;
+    const pos = editor.selectionStart;
+    const scroll = Math.round(window.scrollY);
+    const prev = cursorMap[currentFilePath];
+    if (prev && prev.pos === pos && prev.scroll === scroll) return;
+    cursorMap[currentFilePath] = { pos, scroll };
+    window.slate.saveCursor(currentFilePath, pos, scroll);
+  }
+
+  function scheduleCursorSave() {
+    if (!currentFilePath || !window.slate.saveCursor) return;
+    clearTimeout(cursorTimer);
+    cursorTimer = setTimeout(persistCursorNow, 500);
+  }
+
+  let flushSafetyTimer = null;
+  function armFlushSafety() {
+    if (flushSafetyTimer) return;
+    flushSafetyTimer = setTimeout(() => {
+      flushSafetyTimer = null;
+      if (dirty) save(false);
+    }, 10000);
+  }
+
+  function clearFlushSafety() {
+    if (!flushSafetyTimer) return;
+    clearTimeout(flushSafetyTimer);
+    flushSafetyTimer = null;
+  }
+
   function save(explicit) {
     clearTimeout(saveTimer);
     saveTimer = null;
+    clearFlushSafety();
     const content = editor.value;
+    const targetPath = currentFilePath;
+    const epoch = docEpoch;
 
     // A completely empty document is never saved: no file for a blank page,
     // and an existing file keeps its last non-empty content.
@@ -1418,20 +1484,41 @@
     if (!dirty && !explicit) return Promise.resolve();
 
     dirty = false;
-    return window.slate.saveNote(currentFilePath, content).then((fp) => {
-      if (fp) currentFilePath = fp;
-      flashSaved(!!explicit);
-    });
+    return window.slate
+      .saveNote(targetPath, content)
+      .then((fp) => {
+        if (!fp) {
+          if (epoch === docEpoch) {
+            dirty = true;
+            armFlushSafety();
+          }
+          toast('Could not save note');
+          return;
+        }
+        previewCache.delete(fp);
+        if (epoch === docEpoch) currentFilePath = fp;
+        flashSaved(!!explicit);
+      })
+      .catch(() => {
+        if (epoch === docEpoch) {
+          dirty = true;
+          armFlushSafety();
+        }
+        toast('Could not save note');
+      });
   }
 
   function scheduleSave() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => save(false), 600);
+    armFlushSafety();
   }
 
   function newNote() {
     typingTurnUntil = 0; // a note switch is not typing: the scroll it makes is kept
+    persistCursorNow();
     save(false);
+    docEpoch += 1;
     closeSwitcher();
     closeSettings();
     editor.value = '';
@@ -1445,23 +1532,45 @@
   }
 
   function openNote(filePath, opts) {
+    if (filePath && filePath === currentFilePath) {
+      closeSwitcher();
+      closeSettings();
+      editor.focus();
+      return;
+    }
+    persistCursorNow();
     save(false);
+    const epoch = ++docEpoch;
     // Frecency counts real opens only — this is the one entry point, and the
     // boot reopen passes touch: false so a relaunch never inflates the very
     // note it picked (or the runner-up would never catch up).
     if ((!opts || opts.touch !== false) && window.slate.touchNote) window.slate.touchNote(filePath);
-    window.slate.readNote(filePath).then((content) => {
-      typingTurnUntil = 0; // a note switch is not typing: nothing here is corrected
-      editor.value = content;
-      currentFilePath = filePath;
-      dirty = false;
-      autoGrow();
-      closeSwitcher();
-      closeSettings();
-      editor.focus();
-      editor.setSelectionRange(editor.value.length, editor.value.length);
-      refreshImagesNow(); // same task as the value set — nothing to paint first
-    });
+    window.slate
+      .readNote(filePath)
+      .then((content) => {
+        if (epoch !== docEpoch) return; // a newer switch won the race
+        typingTurnUntil = 0; // a note switch is not typing: nothing here is corrected
+        editor.value = content;
+        currentFilePath = filePath;
+        dirty = false;
+        autoGrow();
+        closeSwitcher();
+        closeSettings();
+        editor.focus();
+        const saved = cursorMap[filePath];
+        const pos =
+          saved && Number.isFinite(saved.pos) ? Math.min(Math.max(0, saved.pos), editor.value.length) : editor.value.length;
+        editor.setSelectionRange(pos, pos);
+        refreshImagesNow(); // same task as the value set — nothing to paint first
+        if (saved && Number.isFinite(saved.scroll)) {
+          requestAnimationFrame(() => {
+            if (epoch === docEpoch) window.scrollTo(0, saved.scroll);
+          });
+        }
+      })
+      .catch(() => {
+        if (epoch === docEpoch) toast('Could not open note');
+      });
   }
 
   /* ------------------------------ counts & toasts ------------------------------ */
@@ -1469,6 +1578,8 @@
   const refreshCount = () => window.slate.listNotes().then((list) => list.length);
 
   function hideToast() {
+    clearTimeout(toastTimer);
+    toastTimer = null;
     toastEl.classList.remove('show');
   }
 
@@ -1514,14 +1625,12 @@
     if (now - lastPoke < 100) return;
     lastPoke = now;
     pokeTopbar();
-  });
+  }, { passive: true });
 
-  /* ------------------------------ search switcher ------------------------------ */
+  /* ------------------------------ notes browser ------------------------------ */
 
   const escapeHtml = (s) =>
     s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-
-  const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
   function formatDate(ms) {
     const d = new Date(ms);
@@ -1533,7 +1642,7 @@
     return `${d.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })} · ${time}`;
   }
 
-  /* ------------------------------ pins + frecency ------------------------------ */
+  /* ------------------------------ pins + recency ------------------------------ */
 
   // The state itself lives in the main process (switcher.json, never
   // settings.json) and is shared by every surface; it is loaded once per
@@ -1545,30 +1654,43 @@
     if (!swStatePromise) {
       swStatePromise = window.slate
         .switcherState()
-        .then((st) => ({
-          frecency: (st && st.frecency) || {},
-          pins: (st && st.pins) || [],
-          startup: st && st.startup === 'new' ? 'new' : 'last',
-        }))
-        .catch(() => ({ frecency: {}, pins: [], startup: 'last' }));
+        .then((st) => {
+          const cursors = (st && st.cursors) || {};
+          cursorMap = { ...cursors, ...cursorMap };
+          return {
+            frecency: (st && st.frecency) || {},
+            pins: (st && st.pins) || [],
+            startup: st && st.startup === 'new' ? 'new' : 'last',
+            cursors: cursorMap,
+          };
+        })
+        .catch(() => ({ frecency: {}, pins: [], startup: 'last', cursors: cursorMap }));
     }
     return swStatePromise;
   }
 
-  // Pins first, then opens weighted by recency (two-week half-life), then
-  // newest. Searching reuses this order, so pinned matches stay on top.
+  // Pins first, then most recently modified — newest edits always rise to the top.
   function rankList(list, state) {
     pinSet = new Set(state.pins);
-    const score = (fp) => {
-      const rec = state.frecency[fp];
-      if (!rec || !rec.count) return 0;
-      const ageDays = Math.max(0, Date.now() - (rec.last || 0)) / 86400000;
-      return rec.count / 2 ** (ageDays / 14);
-    };
-    return list
-      .map((n) => ({ n, pin: pinSet.has(n.filePath), s: score(n.filePath) }))
-      .sort((a, b) => (b.pin ? 1 : 0) - (a.pin ? 1 : 0) || b.s - a.s || b.n.mtime - a.n.mtime)
-      .map((x) => x.n);
+    if (trashView) {
+      return [...list].sort((a, b) => b.mtime - a.mtime);
+    }
+    return [...list].sort(
+      (a, b) => (pinSet.has(b.filePath) ? 1 : 0) - (pinSet.has(a.filePath) ? 1 : 0) || b.mtime - a.mtime
+    );
+  }
+
+  function groupLabelFor(note) {
+    if (!trashView && pinSet.has(note.filePath)) return 'Pinned';
+    const d = new Date(note.mtime);
+    const now = new Date();
+    const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const t = d.getTime();
+    if (t >= startToday) return 'Today';
+    if (t >= startToday - 86400000) return 'Yesterday';
+    if (t >= startToday - 7 * 86400000) return 'Previous 7 days';
+    if (t >= startToday - 30 * 86400000) return 'Previous 30 days';
+    return 'Older';
   }
 
   /* ------------------------------ live preview ------------------------------ */
@@ -1577,15 +1699,23 @@
   let previewToken = 0;
   let previewShown = null; // "path@@mtime" currently on screen
 
+  function countWords(text) {
+    const trimmed = text.trim();
+    if (!trimmed) return 0;
+    const prose = trimmed.includes('![') ? trimmed.replace(IMAGE_RE, '') : trimmed;
+    return prose ? prose.split(/\s+/).length : 0;
+  }
+
   function paintPreview(note, text) {
     const key = `${note.filePath}@@${note.mtime}`;
     if (previewShown === key) return;
     previewShown = key;
     const plain = text.replace(IMAGE_RE, '[image]');
+    const words = countWords(text);
     const body = plain.slice(0, 1400);
     previewEl.innerHTML =
       `<div class="p-title">${escapeHtml(note.title || 'Untitled')}</div>` +
-      `<div class="p-date">${formatDate(note.mtime)}</div>` +
+      `<div class="p-date">${formatDate(note.mtime)} · ${words.toLocaleString()} ${words === 1 ? 'word' : 'words'}</div>` +
       `<div class="p-body">${escapeHtml(body)}${plain.length > 1400 ? '…' : ''}</div>`;
     previewEl.classList.add('visible');
   }
@@ -1608,70 +1738,193 @@
       .readNote(note.filePath)
       .then((text) => {
         if (token !== previewToken) return; // a newer row won the race
-        if (previewCache.size > 80) previewCache.delete(previewCache.keys().next().value);
+        if (previewCache.size >= 40) previewCache.delete(previewCache.keys().next().value);
         previewCache.set(note.filePath, { mtime: note.mtime, text });
         paintPreview(note, text);
       })
       .catch(() => {});
   }
 
-  function renderResults(list, query, keepPath) {
+  function syncBulkUI() {
+    if (!swBulkEl) return;
+    results.classList.toggle('selecting', selectMode);
+    results.classList.toggle('trash-mode', trashView);
+    if (btnSelectMode) btnSelectMode.setAttribute('aria-pressed', String(selectMode));
+    if (btnTrashView) btnTrashView.setAttribute('aria-pressed', String(trashView));
+    swBulkEl.hidden = !selectMode;
+    if (selectMode) {
+      const n = checkedPaths.size;
+      if (bulkCountEl) bulkCountEl.textContent = `${n} selected`;
+      if (btnSelectAll) {
+        const allChecked = items.length > 0 && items.every((it) => checkedPaths.has(it.filePath));
+        btnSelectAll.textContent = allChecked ? 'Clear' : 'Select all';
+      }
+      if (btnBulkPrimary) {
+        btnBulkPrimary.textContent = trashView ? (n > 0 ? `Restore (${n})` : 'Restore') : n > 0 ? `Delete (${n})` : 'Delete';
+        btnBulkPrimary.classList.toggle('danger', !trashView);
+        btnBulkPrimary.disabled = n === 0;
+      }
+    }
+    if (swHintEl) {
+      if (selectMode) {
+        swHintEl.innerHTML =
+          `<span>Click checkboxes to select</span>` +
+          `<span><kbd>Shift</kbd> range</span>` +
+          `<span><kbd>Esc</kbd> done</span>`;
+      } else if (trashView) {
+        swHintEl.innerHTML =
+          `<span><kbd>Enter</kbd> restore</span>` +
+          `<span><kbd>Esc</kbd> back</span>`;
+      } else {
+        swHintEl.innerHTML =
+          `<span><kbd>Enter</kbd> open</span>` +
+          `<span><kbd>Esc</kbd> close</span>`;
+      }
+    }
+  }
+
+  function refreshTrashBadge() {
+    if (!window.slate.listTrash || !trashBadgeEl) return;
+    window.slate
+      .listTrash()
+      .then((list) => {
+        const count = Array.isArray(list) ? list.length : 0;
+        trashBadgeEl.textContent = String(count);
+        trashBadgeEl.hidden = count === 0;
+      })
+      .catch(() => {});
+  }
+
+  function renderResults(list, keepPath) {
     items = list;
     selected = keepPath ? Math.max(0, list.findIndex((n) => n.filePath === keepPath)) : 0;
+    const validSet = new Set(list.map((n) => n.filePath));
+    for (const p of [...checkedPaths]) {
+      if (!validSet.has(p)) checkedPaths.delete(p);
+    }
 
     if (!list.length) {
       results.innerHTML = `<li class="empty">${
-        query
-          ? 'No notes match that search.'
+        trashView
+          ? 'Trash is empty.'
           : 'Nothing saved yet. Notes show up here as soon as you start writing.'
       }</li>`;
+      syncBulkUI();
       updatePreview();
       return;
     }
 
-    const q = query.trim();
-    const re = q ? new RegExp(escapeRe(q), 'ig') : null;
+    const showGroups = !trashView;
+    let lastGroup = '';
+    const html = [];
 
-    results.innerHTML = list
-      .map((n, i) => {
-        const snippet = escapeHtml(n.snippet || n.preview || '');
-        const html = re ? snippet.replace(re, (m) => `<mark>${m}</mark>`) : snippet;
-        const pinned = pinSet.has(n.filePath);
-        const cls = [];
-        if (i === selected) cls.push('sel');
-        if (pinned) cls.push('pinned');
-        return `<li data-i="${i}"${cls.length ? ` class="${cls.join(' ')}"` : ''}>
-          <button class="pin" type="button" tabindex="-1" title="${pinned ? 'Unpin' : 'Pin to top'}" aria-label="${pinned ? 'Unpin note' : 'Pin note'}">${pinned ? '★' : '☆'}</button>
+    list.forEach((n, i) => {
+      if (showGroups) {
+        const g = groupLabelFor(n);
+        if (g !== lastGroup) {
+          lastGroup = g;
+          html.push(`<li class="group-head" aria-hidden="true">${escapeHtml(g)}</li>`);
+        }
+      }
+      const snipHtml = escapeHtml(n.preview || '');
+      const pinned = !trashView && pinSet.has(n.filePath);
+      const checked = checkedPaths.has(n.filePath);
+      const cls = [];
+      if (i === selected) cls.push('sel');
+      if (pinned) cls.push('pinned');
+      if (checked) cls.push('checked');
+      const rightBtn = trashView
+        ? `<button class="row-restore" type="button" tabindex="-1" title="Restore note">Restore</button>`
+        : `<button class="pin" type="button" tabindex="-1" title="${pinned ? 'Unpin' : 'Pin to top'}" aria-label="${pinned ? 'Unpin note' : 'Pin note'}">${pinned ? '★' : '☆'}</button>`;
+      html.push(
+        `<li data-i="${i}"${cls.length ? ` class="${cls.join(' ')}"` : ''}>
+          <span class="row-check" aria-hidden="true">${checked ? '✓' : ''}</span>
+          ${rightBtn}
           <div class="r-title">${escapeHtml(n.title)}</div>
           <div class="r-meta">${formatDate(n.mtime)}${pinned ? ' · pinned' : ''}</div>
-          <div class="r-snippet">${html}</div>
-        </li>`;
-      })
-      .join('');
+          <div class="r-snippet">${snipHtml}</div>
+        </li>`
+      );
+    });
+
+    results.innerHTML = html.join('');
+    syncBulkUI();
     updatePreview();
   }
 
-  function runSearch(keepPath) {
-    const q = searchInput.value.trim();
-    const token = ++searchToken;
-    const pending = q ? window.slate.searchNotes(q) : window.slate.listNotes();
+  function refreshList(keepPath) {
+    const token = ++listToken;
+    const pending = trashView && window.slate.listTrash ? window.slate.listTrash() : window.slate.listNotes();
     Promise.all([pending, switcherState()]).then(([list, state]) => {
-      if (token !== searchToken) return;
-      renderResults(rankList(list, state), q, keepPath);
+      if (token !== listToken) return;
+      renderResults(rankList(list, state), keepPath);
     });
+  }
+
+  function syncCheckedRows() {
+    results.querySelectorAll('li[data-i]').forEach((li) => {
+      const idx = Number(li.dataset.i);
+      const checked = selectMode && items[idx] && checkedPaths.has(items[idx].filePath);
+      li.classList.toggle('checked', !!checked);
+      const box = li.querySelector('.row-check');
+      if (box) box.textContent = checked ? '✓' : '';
+    });
+  }
+
+  function setSelectMode(on) {
+    selectMode = !!on;
+    if (!selectMode) {
+      checkedPaths.clear();
+      lastCheckedIndex = -1;
+    }
+    syncCheckedRows();
+    syncBulkUI();
+  }
+
+  function setTrashView(on) {
+    trashView = !!on;
+    checkedPaths.clear();
+    lastCheckedIndex = -1;
+    if (swTitleEl) swTitleEl.textContent = trashView ? 'Trash' : 'Notes';
+    syncBulkUI();
+    refreshList();
+  }
+
+  function toggleRowCheck(i, shiftKey) {
+    const note = items[i];
+    if (!note) return;
+    if (shiftKey && lastCheckedIndex >= 0 && lastCheckedIndex !== i) {
+      const lo = Math.min(lastCheckedIndex, i);
+      const hi = Math.max(lastCheckedIndex, i);
+      const add = !checkedPaths.has(note.filePath);
+      for (let k = lo; k <= hi; k += 1) {
+        const fp = items[k] && items[k].filePath;
+        if (!fp) continue;
+        if (add) checkedPaths.add(fp);
+        else checkedPaths.delete(fp);
+      }
+    } else {
+      if (checkedPaths.has(note.filePath)) checkedPaths.delete(note.filePath);
+      else checkedPaths.add(note.filePath);
+      lastCheckedIndex = i;
+    }
+    syncCheckedRows();
+    syncBulkUI();
   }
 
   function openSwitcher() {
     closeSettings();
+    trashView = false;
+    selectMode = false;
+    checkedPaths.clear();
+    lastCheckedIndex = -1;
+    if (swTitleEl) swTitleEl.textContent = 'Notes';
     switcher.classList.add('open');
     switcher.setAttribute('aria-hidden', 'false');
-    searchInput.value = '';
-    searchToken = 0;
+    listToken = 0;
     swStatePromise = null; // re-rank against what the other surface wrote
-    renderResults([], '');
-    runSearch();
-    searchInput.focus();
-    searchInput.select();
+    refreshList();
+    refreshTrashBadge();
     topbar.classList.add('visible');
   }
 
@@ -1679,7 +1932,9 @@
     if (!switcher.classList.contains('open')) return;
     switcher.classList.remove('open');
     switcher.setAttribute('aria-hidden', 'true');
-    editor.focus();
+    setSelectMode(false);
+    trashView = false;
+    editor.focus({ preventScroll: true });
   }
 
   function selectIndex(next) {
@@ -1702,11 +1957,86 @@
 
   function openSelected() {
     const note = items[selected];
-    if (note) openNote(note.filePath);
+    if (!note) return;
+    if (trashView) {
+      restoreOne(note.filePath);
+      return;
+    }
+    if (selectMode) {
+      toggleRowCheck(selected, false);
+      return;
+    }
+    openNote(note.filePath);
+  }
+
+  function restoreOne(filePath) {
+    if (!filePath) return;
+    window.slate.restoreNote(filePath).then((restored) => {
+      if (!restored) {
+        toast('Could not restore the note');
+        return;
+      }
+      toast('Restored');
+      refreshTrashBadge();
+      refreshList();
+    });
+  }
+
+  function restoreBatch(paths) {
+    const list = (Array.isArray(paths) ? paths : []).filter(Boolean);
+    if (!list.length) return;
+    const fn = window.slate.restoreNotes ? window.slate.restoreNotes(list) : Promise.all(list.map((p) => window.slate.restoreNote(p))).then((r) => r.filter(Boolean));
+    fn.then((restored) => {
+      const count = Array.isArray(restored) ? restored.length : 0;
+      if (!count) {
+        toast('Could not restore notes');
+        return;
+      }
+      toast(count === 1 ? 'Restored 1 note' : `Restored ${count} notes`);
+      setSelectMode(false);
+      refreshTrashBadge();
+      refreshList();
+    });
+  }
+
+  function deleteBatch(paths) {
+    const list = (Array.isArray(paths) ? paths : []).filter(Boolean);
+    if (!list.length) return;
+    const openWasDeleted = currentFilePath && list.includes(currentFilePath);
+    const fn = window.slate.deleteNotes
+      ? window.slate.deleteNotes(list)
+      : window.slate.deleteNote(list[0]).then((m) => (m ? [m] : []));
+    fn.then((moved) => {
+      if (!Array.isArray(moved) || !moved.length) return;
+      if (openWasDeleted) currentFilePath = null;
+      setSelectMode(false);
+      refreshTrashBadge();
+      refreshList();
+      toast(moved.length === 1 ? 'Moved to trash' : `Moved ${moved.length} notes to trash`, 7000, {
+        label: 'Restore',
+        onClick: () => {
+          const rfn = window.slate.restoreNotes
+            ? window.slate.restoreNotes(moved)
+            : Promise.all(moved.map((p) => window.slate.restoreNote(p))).then((r) => r.filter(Boolean));
+          rfn.then((restored) => {
+            if (!restored || !restored.length) {
+              toast('Could not restore notes');
+              return;
+            }
+            toast(restored.length === 1 ? 'Restored' : `Restored ${restored.length} notes`);
+            refreshTrashBadge();
+            refreshList();
+            if (openWasDeleted && restored.length === 1 && !dirty && currentFilePath === null) {
+              openNote(restored[0]);
+            }
+          });
+        },
+      });
+    });
   }
 
   function togglePin(note) {
-    if (!note) return;
+    if (!note || trashView) return;
     switcherState().then((st) => {
       const pinned = !st.pins.includes(note.filePath);
       return window.slate.pinNote(note.filePath, pinned).then((ok) => {
@@ -1714,7 +2044,7 @@
         if (pinned) st.pins.push(note.filePath);
         else st.pins = st.pins.filter((p) => p !== note.filePath);
         toast(pinned ? 'Pinned to top' : 'Unpinned', 1500);
-        runSearch(note.filePath); // re-rank with this row still selected
+        refreshList(note.filePath); // re-rank with this row still selected
       });
     });
   }
@@ -1722,29 +2052,17 @@
   // Delete moves the note to trash (main process confirms first); the toast
   // offers the way back.
   function deleteSelected() {
+    if (selectMode) {
+      if (checkedPaths.size) {
+        if (trashView) restoreBatch([...checkedPaths]);
+        else deleteBatch([...checkedPaths]);
+      }
+      return;
+    }
+    if (trashView) return;
     const note = items[selected];
     if (!note) return;
-    const wasOpen = currentFilePath === note.filePath;
-    window.slate.deleteNote(note.filePath).then((moved) => {
-      if (!moved) return;
-      if (wasOpen) currentFilePath = null;
-      runSearch();
-      toast('Moved to trash', 7000, {
-        label: 'Restore',
-        onClick: () =>
-          window.slate.restoreNote(moved).then((restored) => {
-            if (!restored) {
-              toast('Could not restore the note');
-              return;
-            }
-            toast('Restored');
-            runSearch();
-            // Put back the page that was open when it was thrown away — but
-            // never over text typed since (dirty is new work).
-            if (wasOpen && !dirty && currentFilePath === null) openNote(restored);
-          }),
-      });
-    });
+    deleteBatch([note.filePath]);
   }
 
   /* ------------------------------ settings ------------------------------ */
@@ -1760,7 +2078,7 @@
       }
       const openBtn = $('btn-open-browser');
       if (openBtn) openBtn.style.display = window.slate.isDesktop ? '' : 'none';
-      if (Array.isArray(imported)) {
+      if (Array.isArray(imported) && JSON.stringify(imported) !== JSON.stringify(importedFonts)) {
         importedFonts = imported;
         buildFontGrid();
       }
@@ -1787,7 +2105,7 @@
     if (!settingsEl.classList.contains('open')) return;
     settingsEl.classList.remove('open');
     settingsEl.setAttribute('aria-hidden', 'true');
-    editor.focus();
+    editor.focus({ preventScroll: true });
   }
 
   function chooseFolder() {
@@ -1950,6 +2268,7 @@
   document.addEventListener('selectionchange', () => {
     if (document.activeElement !== editor) return;
     scheduleImages();
+    scheduleCursorSave();
     if (metaTimer) return;
     metaTimer = setTimeout(() => {
       metaTimer = 0;
@@ -1996,45 +2315,33 @@
     } else if (mod && key === 'n') {
       e.preventDefault();
       newNote();
-    } else if (mod && (key === 'p' || key === 'o')) {
+    } else if (mod && key === 'p') {
       e.preventDefault();
       openSwitcher();
-    } else if (mod && key === 's') {
-      e.preventDefault();
-      dirty = true;
-      save(true);
     } else if (e.key === 'Escape') {
       if (switcher.classList.contains('open')) {
         e.preventDefault();
-        closeSwitcher();
+        if (selectMode) setSelectMode(false);
+        else if (trashView) setTrashView(false);
+        else closeSwitcher();
       } else if (settingsEl.classList.contains('open')) {
         e.preventDefault();
         closeSettings();
       }
-    }
-  });
-
-  searchInput.addEventListener('input', () => {
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(runSearch, 150);
-  });
-
-  searchInput.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      moveSelection(1);
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      moveSelection(-1);
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      openSelected();
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
-      e.preventDefault();
-      togglePin(items[selected]);
-    } else if (e.key === 'Delete' && searchInput.value === '') {
-      e.preventDefault();
-      deleteSelected();
+    } else if (switcher.classList.contains('open')) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        moveSelection(1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        moveSelection(-1);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        openSelected();
+      } else if (e.key === 'Delete' && selectMode) {
+        e.preventDefault();
+        deleteSelected();
+      }
     }
   });
 
@@ -2047,12 +2354,54 @@
       togglePin(items[i]);
       return;
     }
+    if (e.target.closest('.row-restore')) {
+      restoreOne(items[i].filePath);
+      return;
+    }
+    if (e.target.closest('.row-check')) {
+      if (!selectMode) setSelectMode(true);
+      selectIndex(i);
+      toggleRowCheck(i, e.shiftKey);
+      return;
+    }
+    if (selectMode) {
+      selectIndex(i);
+      toggleRowCheck(i, e.shiftKey);
+      return;
+    }
+    if (trashView) {
+      restoreOne(items[i].filePath);
+      return;
+    }
     openNote(items[i].filePath);
   });
 
-  // The star must not steal focus from the search box (Enter still opens).
-  results.addEventListener('mousedown', (e) => {
-    if (e.target.closest('.pin')) e.preventDefault();
+  on(swCloseBtn, 'click', closeSwitcher);
+
+  on(btnSelectMode, 'click', () => {
+    setSelectMode(!selectMode);
+  });
+
+  on(btnTrashView, 'click', () => {
+    setTrashView(!trashView);
+  });
+
+  on(btnSelectAll, 'click', () => {
+    const allChecked = items.length > 0 && items.every((it) => checkedPaths.has(it.filePath));
+    checkedPaths.clear();
+    if (!allChecked) items.forEach((it) => checkedPaths.add(it.filePath));
+    syncCheckedRows();
+    syncBulkUI();
+  });
+
+  on(btnBulkPrimary, 'click', () => {
+    if (!checkedPaths.size) return;
+    if (trashView) restoreBatch([...checkedPaths]);
+    else deleteBatch([...checkedPaths]);
+  });
+
+  on(btnBulkCancel, 'click', () => {
+    setSelectMode(false);
   });
 
   results.addEventListener('mousemove', (e) => {
@@ -2182,7 +2531,7 @@
   }
 
   function updateFontSelection() {
-    if (!fontGridEl) return;
+    if (!fontGridEl || !settingsEl.classList.contains('open')) return;
     const key = currentFamily || 'Lexend'; // the default stack renders as Lexend
     fontGridEl.querySelectorAll('.font-chip').forEach((chip) => {
       chip.classList.toggle('sel', chip.dataset.font === key);
@@ -2315,18 +2664,14 @@
   window.slate.onFlush(() => window.slate.flushSync(currentFilePath, editor.value));
   window.slate.onNewNote(() => newNote());
 
-  // Safety net: the usual save fires 600ms after a pause in typing, so
-  // someone typing continuously would not be saved at all. Flush dirty
-  // work at least every 10 seconds (a no-op when nothing changed).
-  setInterval(() => {
-    if (dirty) save(false);
-  }, 10000);
+  // Safety flush is armed on demand inside scheduleSave() — zero idle timers.
 
   window.addEventListener('beforeunload', () => {
+    persistCursorNow();
     if (dirty) window.slate.flushSync(currentFilePath, editor.value);
   });
 
-  window.addEventListener('resize', autoGrow);
+  window.addEventListener('resize', autoGrow, { passive: true });
 
   /* ------------------------------ boot ------------------------------ */
 
@@ -2356,6 +2701,8 @@
   // counted as an open, so a relaunch can't rig the ranking in its favor.
   switcherState().then((st) => {
     if (st.startup !== 'last') return;
+    // Never overwrite text the user started typing before boot finished.
+    if (dirty || editor.value || currentFilePath) return;
     let last = null;
     let lastAt = 0;
     for (const [fp, rec] of Object.entries(st.frecency)) {

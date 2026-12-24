@@ -1,40 +1,42 @@
 # Papyrus
 
-A distraction-free writing app for Windows, as a desktop window or a browser tab.
-
-**Download:** [Releases page](../../releases)
+A lightweight, distraction-free writing app for Windows built with **Tauri v2**, **Rust**, and vanilla HTML/CSS/JS.
 
 ![Papyrus screenshot](screenshot.png)
 
-## Install
+## Features
 
-- **`Papyrus-Setup-<version>.exe`** - one-click installer, just for your user account
-- **`Papyrus-Portable-<version>.exe`** - no installation, run it anywhere
-- SmartScreen warning on first run: click **More info > Run anyway** (the app isn't code-signed)
+- Notes save atomically as plain `.txt` files 600ms after you pause typing
+- Paste or drop screenshots inline; images live in an `images` folder next to your notes
+- Visual Notes browser (`Ctrl+P`) grouped by **Pinned**, **Today**, **Yesterday**, and older dates — newest modified first
+- Hover checkboxes & **Select** mode for fast multi-delete and batch restore from **Trash**
+- Settings (`Ctrl+,`) for themes, fonts (system, imported `.ttf/.otf/.woff/.woff2`), line spacing, notes folder, and startup mode
+- Embedded localhost server (`127.0.0.1:7331+`) so the same notes work in a browser tab
+
+## Shortcuts
+
+- `Ctrl+N` — New page
+- `Ctrl+P` — Notes browser
+- `Ctrl+,` — Settings
+- `Esc` — Close overlay
+
+## Structure
+
+- `ui/` — Vanilla HTML, CSS, and JavaScript frontend (`slate-tauri.js` for desktop IPC, `slate-http.js` for browser tabs)
+- `src-tauri/src/main.rs` — Tauri v2 window, tray icon, and IPC commands
+- `src-tauri/src/storage.rs` — Atomic notes storage, trash, pins/cursors, images, font parser, settings, and native dialogs
+- `src-tauri/src/server.rs` — Hardened embedded `127.0.0.1:7331+` server for browser access
 
 ## Build
 
-Requires [Node.js](https://nodejs.org) 18+.
+Requires Rust (`cargo`) and Microsoft Edge WebView2 (preinstalled on Windows 11).
 
-```sh
-npm install
-npm start
-npm run dist
+```powershell
+cd src-tauri
+cargo build --release
 ```
 
-## Features
-
-- Notes save as plain `.txt` files 600ms after you pause typing, with a 10 second safety flush
-- Paste or drop screenshots inline; images live in an `images` folder next to your notes
-- `Ctrl+N` new page, `Ctrl+P` search all notes, `Ctrl+,` settings, `Ctrl+S` save now
-- Settings > **Use in a browser** opens the same notes in a localhost tab
-- Themes, fonts (system, imported `.ttf`, or any installed) and line spacing in Settings
-
-## Tech Stack
-
-- [Electron](https://www.electronjs.org/)
-- Vanilla HTML, CSS and JavaScript
-- Packaged with [electron-builder](https://www.electron.build/)
+The standalone executable is written to `src-tauri/target/release/papyrus.exe`.
 
 ## License
 

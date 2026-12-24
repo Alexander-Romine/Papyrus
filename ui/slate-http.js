@@ -13,10 +13,11 @@
 
   const get = (path) => fetch(path).then(json);
 
+  const JSON_HEADERS = { 'Content-Type': 'application/json' };
   const post = (path, body) =>
     fetch(path, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: JSON_HEADERS,
       body: JSON.stringify(body || {}),
     }).then(json);
 
@@ -37,7 +38,7 @@
     },
 
     listNotes: () => get('/api/notes'),
-    searchNotes: (query) => get('/api/search?q=' + encodeURIComponent(query)),
+    listTrash: () => get('/api/trash'),
     readFont: (file) =>
       fetch('/fonts/' + encodeURIComponent(file)).then((r) => {
         if (!r.ok) throw new Error('font not found');
@@ -51,11 +52,14 @@
     // Delete moves the note to trash; both return the path the file moved
     // to (or false), so the renderer can offer a restore.
     deleteNote: (filePath) => post('/api/delete', { filePath }).then((r) => r.deleted || false),
+    deleteNotes: (filePaths) => post('/api/delete-many', { filePaths }).then((r) => r.deleted || []),
     restoreNote: (filePath) => post('/api/restore', { filePath }).then((r) => r.restored || false),
+    restoreNotes: (filePaths) => post('/api/restore-many', { filePaths }).then((r) => r.restored || []),
     switcherState: () => get('/api/switcher-state'),
     touchNote: (filePath) => post('/api/switcher-touch', { filePath }).then(() => true),
     pinNote: (filePath, pinned) => post('/api/switcher-pin', { filePath, pinned }).then((r) => !!r.ok),
     setStartup: (mode) => post('/api/switcher-startup', { startup: mode }).then((r) => r.startup),
+    saveCursor: (filePath, pos, scroll) => post('/api/switcher-cursor', { filePath, pos, scroll }).then(() => true),
     revealNote: (filePath) => post('/api/reveal', { filePath }),
     openFolder: () => post('/api/open-folder'),
 
