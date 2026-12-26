@@ -1,7 +1,7 @@
 name: Release
 
 # Push a version tag (e.g. `git tag v1.5.0 && git push --tags`) and CI builds
-# the standalone Windows executable, attaching it to the GitHub Release.
+# the Windows NSIS installer and standalone executable for the GitHub Release.
 on:
   push:
     tags:
@@ -19,11 +19,23 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Build release executable
+      - name: Build portable executable
         working-directory: src-tauri
         run: cargo build --release
 
-      - name: Attach to release
+      - name: Build Windows installer (Tauri CLI)
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: .
+          tagName: v__VERSION__
+          releaseName: "Papyrus v__VERSION__"
+          releaseBody: "See changes in this release."
+          releaseDraft: false
+          prerelease: false
+
+      - name: Attach portable exe
         uses: softprops/action-gh-release@v2
         with:
           files: |

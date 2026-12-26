@@ -2,9 +2,10 @@ use crate::storage::{is_valid_font_filename, AppState};
 use std::borrow::Cow;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
+use tauri::AppHandle;
 
 const PORT_BASE: u16 = 7331;
 const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
@@ -12,12 +13,21 @@ const MAX_HEADER_LINE_BYTES: usize = 8 * 1024;
 const MAX_HEADERS: usize = 64;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 
-const INDEX_HTML: &str = include_str!("../../ui/index.html");
-const STYLE_CSS: &str = include_str!("../../ui/style.css");
-const RENDERER_JS: &str = include_str!("../../ui/renderer.js");
-const SLATE_TAURI_JS: &str = include_str!("../../ui/slate-tauri.js");
-const SLATE_HTTP_JS: &str = include_str!("../../ui/slate-http.js");
-const ICON_ICO: &[u8] = include_bytes!("../../ui/icon.ico");
+static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+
+pub fn set_app_handle(handle: AppHandle) {
+    let _ = APP_HANDLE.set(handle);
+}
+
+fn serve_embedded_asset(stream: &mut TcpStream, path: &str, content_type: &str, cache_control: &str) -> std::io::Result<()> {
+    let key = if path == "/" { "index.html" } else { path.trim_start_matches('/') };
+    if let Some(app) = APP_HANDLE.get() {
+        if let Some(asset) = app.asset_resolver().get(key.to_string()) {
+            return write_response(stream, 200, content_type, &asset.bytes, cache_control);
+        }
+    }
+    write_response(stream, 404, "text/plain; charset=utf-8", b"Not found", "no-store")
+}
 
 pub fn start_server(state: Arc<AppState>) {
     for offset in 0..10 {
@@ -74,13 +84,14 @@ fn handle_client(stream: TcpStream, state: Arc<AppState>, port: u16) -> std::io:
     let method = method.to_string();
     let raw_target = raw_target.to_string();
 
-    // Only keep the three headers we actually inspect — no HashMap per request.
+    // Only keep the three headers we actually inspect — reuse one String buffer for zero per-header allocs.
     let mut host = String::new();
     let mut origin: Option<String> = None;
     let mut content_length: usize = 0;
     let mut header_count = 0usize;
+    let mut line = String::with_capacity(256);
     loop {
-        let mut line = String::new();
+        line.clear();
         if reader.read_line(&mut line)? == 0 {
             break;
         }
@@ -131,12 +142,13 @@ fn handle_client(stream: TcpStream, state: Arc<AppState>, port: u16) -> std::io:
     if method == "GET" {
         let mut s = reader.into_inner();
         return match path {
-            "/" | "/index.html" => write_response(&mut s, 200, "text/html; charset=utf-8", INDEX_HTML.as_bytes(), "private, max-age=60"),
-            "/style.css" => write_response(&mut s, 200, "text/css; charset=utf-8", STYLE_CSS.as_bytes(), "private, max-age=60"),
-            "/renderer.js" => write_response(&mut s, 200, "text/javascript; charset=utf-8", RENDERER_JS.as_bytes(), "private, max-age=60"),
-            "/slate-tauri.js" => write_response(&mut s, 200, "text/javascript; charset=utf-8", SLATE_TAURI_JS.as_bytes(), "private, max-age=60"),
-            "/slate-http.js" => write_response(&mut s, 200, "text/javascript; charset=utf-8", SLATE_HTTP_JS.as_bytes(), "private, max-age=60"),
-            "/icon.ico" => write_response(&mut s, 200, "image/x-icon", ICON_ICO, "no-store"),
+            "/" | "/index.html" => serve_embedded_asset(&mut s, "/index.html", "text/html; charset=utf-8", "private, max-age=60"),
+            "/style.css" => serve_embedded_asset(&mut s, "/style.css", "text/css; charset=utf-8", "private, max-age=60"),
+            "/renderer.js" => serve_embedded_asset(&mut s, "/renderer.js", "text/javascript; charset=utf-8", "private, max-age=60"),
+            "/slate-tauri.js" => serve_embedded_asset(&mut s, "/slate-tauri.js", "text/javascript; charset=utf-8", "private, max-age=60"),
+            "/slate-http.js" => serve_embedded_asset(&mut s, "/slate-http.js", "text/javascript; charset=utf-8", "private, max-age=60"),
+            "/icon.ico" => serve_embedded_asset(&mut s, "/icon.ico", "image/x-icon", "no-store"),
+            "/favicon.png" => serve_embedded_asset(&mut s, "/favicon.png", "image/png", "no-store"),
             "/api/ping" => {
                 let url = state.browser_url.lock().unwrap().clone().unwrap_or_default();
                 let body = format!("{{\"ok\":true,\"app\":\"Papyrus\",\"browserUrl\":{}}}", serde_json::to_string(&url).unwrap_or_else(|_| "null".to_string()));
@@ -209,6 +221,19 @@ fn handle_client(stream: TcpStream, state: Arc<AppState>, port: u16) -> std::io:
             "/api/restore-many" => {
                 let fps = string_vec_field(&data, "filePaths");
                 write_json(&mut s, 200, &serde_json::json!({ "restored": state.restore_notes(fps) }))
+            }
+            "/api/duplicate" => {
+                let fp = data.get("filePath").and_then(|v| v.as_str()).unwrap_or("");
+                write_json(&mut s, 200, &serde_json::json!({ "filePath": state.duplicate_note(fp) }))
+            }
+            "/api/empty-trash" => {
+                write_json(&mut s, 200, &serde_json::json!({ "removed": state.empty_trash() }))
+            }
+            "/api/orphan-images" => {
+                write_json(&mut s, 200, &serde_json::json!({ "count": state.orphan_images().len() }))
+            }
+            "/api/cleanup-images" => {
+                write_json(&mut s, 200, &serde_json::json!({ "moved": state.cleanup_orphan_images() }))
             }
             "/api/switcher-touch" => {
                 let fp = data.get("filePath").and_then(|v| v.as_str()).unwrap_or("");

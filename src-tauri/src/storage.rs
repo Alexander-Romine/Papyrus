@@ -1,5 +1,4 @@
 use base64::Engine;
-use chrono::Local;
 use flate2::read::ZlibDecoder;
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use serde::{Deserialize, Serialize};
@@ -9,8 +8,9 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const TRASH_MAX_AGE_MS: u64 = 30 * 24 * 3600 * 1000;
 const HEAD_BYTES: usize = 800;
@@ -19,6 +19,13 @@ const HEAD_BYTES: usize = 800;
 pub struct ImportedFont {
     pub family: String,
     pub file: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CustomTheme {
+    pub bg: String,
+    pub text: String,
+    pub accent: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,6 +46,10 @@ pub struct Settings {
     pub imported_fonts: Vec<ImportedFont>,
     #[serde(default)]
     pub launch_on_startup: bool,
+    #[serde(default)]
+    pub custom_theme: Option<CustomTheme>,
+    #[serde(default)]
+    pub column_width: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -52,6 +63,8 @@ pub struct SettingsSnapshot {
     pub line_spacing: Option<f64>,
     pub imported_fonts: Vec<ImportedFont>,
     pub launch_on_startup: bool,
+    pub custom_theme: Option<CustomTheme>,
+    pub column_width: Option<String>,
     pub browser_url: Option<String>,
 }
 
@@ -109,14 +122,14 @@ pub struct AppState {
     pub data_dir: PathBuf,
     pub settings: Mutex<Settings>,
     pub switcher: Mutex<SwitcherState>,
+    note_cache: Mutex<HashMap<String, NoteEntry>>,
+    switcher_dirty: (Mutex<bool>, Condvar),
     pub browser_url: Mutex<Option<String>>,
 }
 
 impl AppState {
     pub fn new() -> Self {
-        let data_dir = dirs::config_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("Papyrus");
+        let data_dir = config_dir().join("Papyrus");
         let _ = fs::create_dir_all(&data_dir);
         let settings = load_settings(&data_dir);
         let switcher = load_switcher(&data_dir);
@@ -124,12 +137,60 @@ impl AppState {
             data_dir,
             settings: Mutex::new(settings),
             switcher: Mutex::new(switcher),
+            note_cache: Mutex::new(HashMap::new()),
+            switcher_dirty: (Mutex::new(false), Condvar::new()),
             browser_url: Mutex::new(None),
         };
         state.ensure_notes_dir();
-        state.purge_trash();
-        state.apply_launch_on_startup();
         state
+    }
+
+    pub fn start_background_tasks(state: Arc<Self>) {
+        // Defer non-critical startup work so the HTTP server & window come up first.
+        let maint = Arc::clone(&state);
+        thread::spawn(move || {
+            maint.purge_trash();
+            maint.apply_launch_on_startup();
+        });
+        // Zero-wakeup Condvar flusher: sleeps infinitely while idle (0% CPU).
+        thread::spawn(move || {
+            let (lock, cvar) = &state.switcher_dirty;
+            loop {
+                let mut dirty = lock.lock().unwrap();
+                while !*dirty {
+                    dirty = cvar.wait(dirty).unwrap();
+                }
+                drop(dirty);
+                thread::sleep(Duration::from_secs(2));
+                state.flush_switcher();
+            }
+        });
+    }
+
+    pub fn flush_switcher(&self) {
+        let (lock, _) = &self.switcher_dirty;
+        let should_save = {
+            let mut dirty = lock.lock().unwrap();
+            if *dirty {
+                *dirty = false;
+                true
+            } else {
+                false
+            }
+        };
+        if should_save {
+            let st = self.switcher.lock().unwrap();
+            self.save_switcher_locked(&st);
+        }
+    }
+
+    fn mark_switcher_dirty(&self) {
+        let (lock, cvar) = &self.switcher_dirty;
+        let mut dirty = lock.lock().unwrap();
+        if !*dirty {
+            *dirty = true;
+            cvar.notify_one();
+        }
     }
 
     pub fn settings_path(&self) -> PathBuf {
@@ -199,6 +260,8 @@ impl AppState {
             line_spacing: s.line_spacing,
             imported_fonts: s.imported_fonts,
             launch_on_startup: s.launch_on_startup,
+            custom_theme: s.custom_theme,
+            column_width: s.column_width,
             browser_url,
         }
     }
@@ -213,6 +276,31 @@ impl AppState {
                 if !theme.is_empty() && s.theme.as_deref() != Some(theme) {
                     s.theme = Some(theme.to_string());
                     changed = true;
+                }
+            }
+            if let Some(cw) = obj.get("columnWidth").and_then(|v| v.as_str()) {
+                if matches!(cw, "narrow" | "medium" | "wide") {
+                    let next = Some(cw.to_string());
+                    if s.column_width != next {
+                        s.column_width = next;
+                        changed = true;
+                    }
+                }
+            }
+            if let Some(ct) = obj.get("customTheme").and_then(|v| v.as_object()) {
+                let bg = ct.get("bg").and_then(|v| v.as_str()).unwrap_or("");
+                let text = ct.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                let accent = ct.get("accent").and_then(|v| v.as_str()).unwrap_or("");
+                if is_hex_color(bg) && is_hex_color(text) && is_hex_color(accent) {
+                    let next = Some(CustomTheme {
+                        bg: bg.to_string(),
+                        text: text.to_string(),
+                        accent: accent.to_string(),
+                    });
+                    if s.custom_theme != next {
+                        s.custom_theme = next;
+                        changed = true;
+                    }
                 }
             }
             if let Some(on) = obj.get("launchOnStartup").and_then(|v| v.as_bool()) {
@@ -286,6 +374,8 @@ impl AppState {
             "fontSize": s.font_size,
             "lineSpacing": s.line_spacing,
             "launchOnStartup": s.launch_on_startup,
+            "customTheme": s.custom_theme,
+            "columnWidth": s.column_width,
         });
         drop(s);
         if startup_changed {
@@ -297,20 +387,72 @@ impl AppState {
     pub fn apply_launch_on_startup(&self) {
         #[cfg(windows)]
         {
-            use winreg::enums::HKEY_CURRENT_USER;
-            use winreg::RegKey;
+            use std::os::windows::ffi::OsStrExt;
+            #[link(name = "advapi32")]
+            extern "system" {
+                fn RegCreateKeyExW(
+                    hkey: isize,
+                    sub_key: *const u16,
+                    reserved: u32,
+                    class: *const u16,
+                    options: u32,
+                    sam_desired: u32,
+                    security_attrs: *const core::ffi::c_void,
+                    phk_result: *mut isize,
+                    disposition: *mut u32,
+                ) -> i32;
+                fn RegSetValueExW(
+                    hkey: isize,
+                    value_name: *const u16,
+                    reserved: u32,
+                    value_type: u32,
+                    data: *const u8,
+                    cb_data: u32,
+                ) -> i32;
+                fn RegDeleteValueW(hkey: isize, value_name: *const u16) -> i32;
+                fn RegCloseKey(hkey: isize) -> i32;
+            }
+            const HKEY_CURRENT_USER: isize = -2147483647; // 0x80000001
+            const KEY_SET_VALUE: u32 = 0x0002;
+            const REG_SZ: u32 = 1;
+
             let on = self.settings.lock().unwrap().launch_on_startup;
-            let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-            if let Ok((key, _)) =
-                hkcu.create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
-            {
-                if on {
-                    if let Ok(exe) = std::env::current_exe() {
-                        let cmd = format!("\"{}\" --background-start", exe.display());
-                        let _ = key.set_value("Papyrus", &cmd);
+            let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0"
+                .encode_utf16()
+                .collect();
+            let name: Vec<u16> = "Papyrus\0".encode_utf16().collect();
+            let mut hkey: isize = 0;
+            unsafe {
+                if RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    subkey.as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    KEY_SET_VALUE,
+                    std::ptr::null(),
+                    &mut hkey,
+                    std::ptr::null_mut(),
+                ) == 0
+                {
+                    if on {
+                        if let Ok(exe) = std::env::current_exe() {
+                            let mut cmd: Vec<u16> = vec![b'"' as u16];
+                            cmd.extend(exe.as_os_str().encode_wide());
+                            cmd.extend("\" --background-start\0".encode_utf16());
+                            let _ = RegSetValueExW(
+                                hkey,
+                                name.as_ptr(),
+                                0,
+                                REG_SZ,
+                                cmd.as_ptr() as *const u8,
+                                (cmd.len() * 2) as u32,
+                            );
+                        }
+                    } else {
+                        let _ = RegDeleteValueW(hkey, name.as_ptr());
                     }
-                } else {
-                    let _ = key.delete_value("Papyrus");
+                    let _ = RegCloseKey(hkey);
                 }
             }
         }
@@ -325,7 +467,10 @@ impl AppState {
             if !fp.is_empty() && self.within_note_dirs(fp) {
                 return write_atomic(Path::new(fp), content.as_bytes())
                     .ok()
-                    .map(|_| fp.to_string());
+                    .map(|_| {
+                        self.note_cache.lock().unwrap().remove(fp);
+                        fp.to_string()
+                    });
             }
         }
         let target = new_file_path(&self.notes_dir(), &title_from(content));
@@ -366,19 +511,33 @@ impl AppState {
 
     pub fn list_notes(&self) -> Vec<NoteEntry> {
         let files = self.iter_note_files();
+        let mut cache = self.note_cache.lock().unwrap();
         let mut out = Vec::with_capacity(files.len());
+        let mut seen = HashSet::with_capacity(files.len());
         let mut buf = [0u8; HEAD_BYTES];
         for (path, name, mtime, size) in files {
+            let fp = path.to_string_lossy().to_string();
+            seen.insert(fp.clone());
+            if let Some(cached) = cache.get(&fp) {
+                if cached.mtime == mtime && cached.size == size {
+                    out.push(cached.clone());
+                    continue;
+                }
+            }
             let head = read_head(&path, &mut buf);
-            out.push(NoteEntry {
-                file_path: path.to_string_lossy().to_string(),
+            let entry = NoteEntry {
+                file_path: fp.clone(),
                 title: title_of(&head, &name),
                 preview: clean_text(&head).chars().take(200).collect(),
                 name,
                 mtime,
                 size,
-            });
+            };
+            cache.insert(fp, entry.clone());
+            out.push(entry);
         }
+        cache.retain(|k, _| seen.contains(k));
+        drop(cache);
         out.sort_unstable_by(|a, b| b.mtime.cmp(&a.mtime));
         out
     }
@@ -411,19 +570,6 @@ impl AppState {
     }
 
     pub fn delete_note(&self, file_path: &str) -> serde_json::Value {
-        if !self.within_note_dirs(file_path) {
-            return serde_json::Value::Bool(false);
-        }
-        let base = Path::new(file_path)
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        if !confirm_dialog(
-            "Delete note",
-            &format!("Move \"{base}\" to trash?\n\nYou can restore it from Trash for 30 days."),
-        ) {
-            return serde_json::Value::Bool(false);
-        }
         match self.move_to_trash_no_prompt(file_path) {
             Some(dst) => serde_json::Value::String(dst),
             None => serde_json::Value::Bool(false),
@@ -432,40 +578,10 @@ impl AppState {
 
     pub fn delete_notes(&self, file_paths: Vec<String>) -> Vec<String> {
         let mut seen = HashSet::with_capacity(file_paths.len());
-        let valid: Vec<String> = file_paths
+        file_paths
             .into_iter()
-            .filter(|fp| {
-                seen.insert(fp.clone())
-                    && self.within_note_dirs(fp)
-                    && Path::new(fp).exists()
-                    && Path::new(fp)
-                        .file_name()
-                        .map(|n| is_note_file(&n.to_string_lossy()))
-                        .unwrap_or(false)
-            })
-            .collect();
-        if valid.is_empty() {
-            return Vec::new();
-        }
-        let title = if valid.len() == 1 { "Delete note" } else { "Delete notes" };
-        let msg = if valid.len() == 1 {
-            let name = Path::new(&valid[0])
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            format!("Move \"{name}\" to trash?\n\nYou can restore it from Trash for 30 days.")
-        } else {
-            format!(
-                "Move {} notes to trash?\n\nYou can restore them from Trash for 30 days.",
-                valid.len()
-            )
-        };
-        if !confirm_dialog(title, &msg) {
-            return Vec::new();
-        }
-        valid
-            .iter()
-            .filter_map(|fp| self.move_to_trash_no_prompt(fp))
+            .filter(|fp| seen.insert(fp.clone()))
+            .filter_map(|fp| self.move_to_trash_no_prompt(&fp))
             .collect()
     }
 
@@ -534,6 +650,86 @@ impl AppState {
             .collect()
     }
 
+    pub fn duplicate_note(&self, file_path: &str) -> Option<String> {
+        if !self.within_note_dirs(file_path) {
+            return None;
+        }
+        let src = Path::new(file_path);
+        let parent = src.parent()?;
+        let stem = src.file_stem()?.to_string_lossy();
+        let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("txt");
+        let dst = unique_path(parent, &format!("{stem} (copy).{ext}"));
+        fs::copy(src, &dst)
+            .ok()
+            .map(|_| dst.to_string_lossy().to_string())
+    }
+
+    pub fn empty_trash(&self) -> usize {
+        let tdir = self.trash_dir();
+        let Ok(entries) = fs::read_dir(&tdir) else {
+            return 0;
+        };
+        let mut count = 0usize;
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                if fs::remove_file(&p).is_ok() {
+                    count += 1;
+                }
+            } else if p.is_dir() && fs::remove_dir_all(&p).is_ok() {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    pub fn orphan_images(&self) -> Vec<PathBuf> {
+        let img_dir = self.notes_dir().join("images");
+        let Ok(entries) = fs::read_dir(&img_dir) else {
+            return Vec::new();
+        };
+        let mut referenced = HashSet::new();
+        for (path, _, _, _) in self.iter_note_files() {
+            if let Ok(content) = fs::read_to_string(&path) {
+                for m in find_image_refs(&content) {
+                    referenced.insert(m.to_string());
+                }
+            }
+        }
+        let mut orphans = Vec::new();
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let ref_key = format!("images/{name}");
+            if !referenced.contains(&ref_key) {
+                orphans.push(p);
+            }
+        }
+        orphans
+    }
+
+    pub fn cleanup_orphan_images(&self) -> usize {
+        let orphans = self.orphan_images();
+        if orphans.is_empty() {
+            return 0;
+        }
+        let trash_imgs = self.trash_dir().join("images");
+        let _ = fs::create_dir_all(&trash_imgs);
+        let mut moved = 0usize;
+        for src in orphans {
+            if let Some(name) = src.file_name().and_then(|n| n.to_str()) {
+                let dst = unique_path(&trash_imgs, name);
+                if move_file(&src, &dst) {
+                    moved += 1;
+                }
+            }
+        }
+        moved
+    }
+
     pub fn purge_trash(&self) {
         let tdir = self.trash_dir();
         let Ok(entries) = fs::read_dir(&tdir) else {
@@ -566,7 +762,7 @@ impl AppState {
         let entry = st.frecency.entry(file_path.to_string()).or_default();
         entry.count += 1;
         entry.last = now_ms();
-        self.save_switcher_locked(&st);
+        self.mark_switcher_dirty();
         true
     }
 
@@ -578,11 +774,15 @@ impl AppState {
         if pinned {
             if !st.pins.iter().any(|p| p == file_path) {
                 st.pins.push(file_path.to_string());
+                self.mark_switcher_dirty();
             }
         } else {
+            let before = st.pins.len();
             st.pins.retain(|p| p != file_path);
+            if st.pins.len() != before {
+                self.mark_switcher_dirty();
+            }
         }
-        self.save_switcher_locked(&st);
         true
     }
 
@@ -591,7 +791,7 @@ impl AppState {
         let mut st = self.switcher.lock().unwrap();
         if st.startup != next {
             st.startup = next.clone();
-            self.save_switcher_locked(&st);
+            self.mark_switcher_dirty();
         }
         next
     }
@@ -611,7 +811,7 @@ impl AppState {
             }
         }
         st.cursors.insert(file_path.to_string(), entry);
-        self.save_switcher_locked(&st);
+        self.mark_switcher_dirty();
         true
     }
 
@@ -810,46 +1010,78 @@ impl AppState {
         #[cfg(not(windows))]
         {
             if let Some(parent) = Path::new(file_path).parent() {
-                let _ = open::that(parent);
+                open_external(&parent.to_string_lossy());
             }
         }
     }
 
     pub fn open_folder(&self) {
         self.ensure_notes_dir();
-        let _ = open::that(self.notes_dir());
+        open_external(&self.notes_dir().to_string_lossy());
     }
 
     pub fn open_browser(&self) {
         if let Some(url) = self.browser_url.lock().unwrap().clone() {
-            let _ = open::that(url);
+            open_external(&url);
         }
     }
 }
 
 /* ------------------------------ helpers ------------------------------ */
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
-    let tmp = path.with_file_name(format!(".{file_name}.tmp"));
-    fs::write(&tmp, bytes)?;
-    match fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            let res = fs::write(path, bytes);
-            let _ = fs::remove_file(&tmp);
-            res
-        }
+fn config_dir() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        return PathBuf::from(appdata);
     }
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+        return PathBuf::from(xdg);
+    }
+    std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join(".config"))
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn default_notes_dir() -> String {
-    dirs::document_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
+    let base = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("Documents")
         .join("Papyrus")
         .join("Notes")
         .to_string_lossy()
         .to_string()
+}
+
+fn open_external(target: &str) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: isize,
+                operation: *const u16,
+                file: *const u16,
+                parameters: *const u16,
+                directory: *const u16,
+                show_cmd: i32,
+            ) -> isize;
+        }
+        let op: Vec<u16> = "open\0".encode_utf16().collect();
+        let file: Vec<u16> = std::ffi::OsStr::new(target)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let _ = ShellExecuteW(0, op.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("xdg-open").arg(target).spawn();
+    }
 }
 
 fn load_settings(data_dir: &Path) -> Settings {
@@ -862,6 +1094,8 @@ fn load_settings(data_dir: &Path) -> Settings {
         line_spacing: None,
         imported_fonts: Vec::new(),
         launch_on_startup: false,
+        custom_theme: None,
+        column_width: None,
     };
     let Ok(raw) = fs::read_to_string(data_dir.join("settings.json")) else {
         return fallback();
@@ -945,8 +1179,94 @@ fn mtime_ms(meta: &fs::Metadata) -> u64 {
         .unwrap_or(0)
 }
 
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
+    let tmp = path.with_file_name(format!(".{file_name}.tmp"));
+    fs::write(&tmp, bytes)?;
+    match fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            let res = fs::write(path, bytes);
+            let _ = fs::remove_file(&tmp);
+            res
+        }
+    }
+}
+
 fn timestamp_now() -> String {
-    Local::now().format("%Y-%m-%d %H%M%S").to_string()
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct SystemTimeWin {
+            year: u16,
+            month: u16,
+            day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            milliseconds: u16,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetLocalTime(lp: *mut SystemTimeWin);
+        }
+        let mut st = SystemTimeWin {
+            year: 0,
+            month: 0,
+            day_of_week: 0,
+            day: 0,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            milliseconds: 0,
+        };
+        unsafe { GetLocalTime(&mut st) };
+        format!(
+            "{:04}-{:02}-{:02} {:02}{:02}{:02}",
+            st.year, st.month, st.day, st.hour, st.minute, st.second
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        now_ms().to_string()
+    }
+}
+
+fn is_hex_color(s: &str) -> bool {
+    s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn find_image_refs(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(pos) = text[i..].find("](images/") {
+        let ref_start = i + pos + 2; // points at "images/..."
+        let paren_start = ref_start - 1;
+        let mut depth = 0i32;
+        let mut end = None;
+        for (off, ch) in text[paren_start..].char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(paren_start + off);
+                        break;
+                    }
+                }
+                '\n' => break,
+                _ => {}
+            }
+        }
+        if let Some(e) = end {
+            out.push(&text[ref_start..e]);
+            i = e + 1;
+        } else {
+            i = ref_start;
+        }
+    }
+    out
 }
 
 fn strip_image_markers(text: &str) -> Cow<'_, str> {
@@ -1180,18 +1500,6 @@ fn parse_image_data_url(data_url: &str) -> Option<(&'static str, &str)> {
         return None;
     };
     Some((ext, b64))
-}
-
-fn confirm_dialog(title: &str, description: &str) -> bool {
-    matches!(
-        MessageDialog::new()
-            .set_level(MessageLevel::Warning)
-            .set_title(title)
-            .set_description(description)
-            .set_buttons(MessageButtons::OkCancel)
-            .show(),
-        MessageDialogResult::Ok | MessageDialogResult::Yes
-    )
 }
 
 /* ------------------------------ font name parser ------------------------------ */

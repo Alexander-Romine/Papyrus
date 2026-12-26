@@ -21,13 +21,19 @@
   const bulkCountEl = $('bulk-count');
   const btnSelectMode = $('btn-select-mode');
   const btnTrashView = $('btn-trash-view');
-  const trashBadgeEl = $('trash-badge');
+  const btnEmptyTrash = $('btn-empty-trash');
   const btnSelectAll = $('btn-select-all');
   const btnBulkPrimary = $('btn-bulk-primary');
   const btnBulkCancel = $('btn-bulk-cancel');
-  const swHintEl = $('sw-hint');
   const settingsEl = $('settings');
   const themeGrid = $('theme-grid');
+  const customThemeRow = $('custom-theme-row');
+  const ctBgEl = $('ct-bg');
+  const ctTextEl = $('ct-text');
+  const ctAccentEl = $('ct-accent');
+  const orphanRowEl = $('orphan-row');
+  const orphanMetaEl = $('orphan-meta');
+  const btnCleanupOrphans = $('btn-cleanup-orphans');
   const folderPathEl = $('folder-path');
   const folderMetaEl = $('folder-meta');
   const browserUrlEl = $('browser-url');
@@ -123,24 +129,6 @@
       '--toast-fg': '#ebe6f6',
       '--shadow': '0 24px 70px rgba(0, 0, 0, 0.55), 0 4px 16px rgba(0, 0, 0, 0.4)',
     },
-    // Sepia's palette, renamed: the app now wears it itself.
-    papyrus: {
-      '--bg': '#f6efe2',
-      '--text': '#3b3226',
-      '--muted': '#93856f',
-      '--faint': '#b5a68d',
-      '--panel': '#fbf6ea',
-      '--line': 'rgba(70, 55, 30, 0.13)',
-      '--hover': 'rgba(70, 55, 30, 0.07)',
-      '--sel': 'rgba(196, 138, 54, 0.32)',
-      '--caret': '#a5741f',
-      '--accent': '#8a6218',
-      '--link': '#0000ee',
-      '--mark': 'rgba(214, 164, 74, 0.40)',
-      '--toast-bg': '#3b3226',
-      '--toast-fg': '#f6efe2',
-      '--shadow': '0 24px 70px rgba(60, 45, 22, 0.20), 0 4px 16px rgba(60, 45, 22, 0.10)',
-    },
     nord: {
       '--bg': '#2e3440',
       '--text': '#eceff4',
@@ -160,6 +148,50 @@
     },
   };
 
+  const DEFAULT_CUSTOM_THEME = { bg: '#f6efe2', text: '#3b3226', accent: '#8a6218' };
+  let customTheme = { ...DEFAULT_CUSTOM_THEME };
+
+  function hexToRgb(hex) {
+    const h = /^#[0-9a-fA-F]{6}$/.test(hex || '') ? hex : '#f6efe2';
+    return [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+  }
+
+  function rgbMix(a, b, t) {
+    return `#${[0, 1, 2]
+      .map((i) => Math.round(a[i] + (b[i] - a[i]) * t).toString(16).padStart(2, '0'))
+      .join('')}`;
+  }
+
+  function buildCustomThemeVars(ct) {
+    const bg = hexToRgb(ct.bg);
+    const tx = hexToRgb(ct.text);
+    const ac = hexToRgb(ct.accent);
+    const lum = (0.299 * bg[0] + 0.587 * bg[1] + 0.114 * bg[2]) / 255;
+    const isDark = lum < 0.5;
+    const panelHex = isDark ? rgbMix(bg, [255, 255, 255], 0.06) : rgbMix(bg, [255, 255, 255], 0.45);
+    return {
+      '--bg': ct.bg,
+      '--text': ct.text,
+      '--muted': rgbMix(bg, tx, 0.55),
+      '--faint': rgbMix(bg, tx, 0.36),
+      '--panel': panelHex,
+      '--line': `rgba(${tx[0]}, ${tx[1]}, ${tx[2]}, ${isDark ? 0.16 : 0.13})`,
+      '--hover': `rgba(${tx[0]}, ${tx[1]}, ${tx[2]}, ${isDark ? 0.08 : 0.065})`,
+      '--sel': `rgba(${ac[0]}, ${ac[1]}, ${ac[2]}, 0.30)`,
+      '--caret': ct.accent,
+      '--accent': ct.accent,
+      '--link': isDark ? '#8ab4f8' : '#0000ee',
+      '--mark': `rgba(${ac[0]}, ${ac[1]}, ${ac[2]}, 0.36)`,
+      '--toast-bg': isDark ? panelHex : ct.text,
+      '--toast-fg': isDark ? ct.text : ct.bg,
+      '--shadow': isDark
+        ? '0 24px 70px rgba(0, 0, 0, 0.55), 0 4px 16px rgba(0, 0, 0, 0.4)'
+        : '0 24px 70px rgba(0, 0, 0, 0.20), 0 4px 16px rgba(0, 0, 0, 0.10)',
+    };
+  }
+
+  VARS.custom = buildCustomThemeVars(customTheme);
+
   // Grid order and display names; the look of each theme lives in VARS.
   // Each swatch is a mini mock of the page it produces (built in buildThemeGrid).
   const THEME_ORDER = [
@@ -167,8 +199,8 @@
     ['dark', 'Dark'],
     ['purple-light', 'Light Purple'],
     ['purple-dark', 'Dark Purple'],
-    ['papyrus', 'Papyrus'], // sepia's palette, renamed — the app now wears it
     ['nord', 'Nord'],
+    ['custom', 'Custom'],
   ];
   const THEMES = THEME_ORDER.map(([key, label]) => ({ key, label, vars: VARS[key] }));
 
@@ -177,10 +209,56 @@
   let themeTouched = false;
 
   function currentThemeKey() {
-    return localStorage.getItem('slate-theme') || 'light';
+    const saved = localStorage.getItem('slate-theme') || 'light';
+    return VARS[saved] ? saved : 'light';
   }
 
   let lastWindowBg = '';
+  let bgRaf = 0;
+  let pendingWindowBg = null;
+
+  function scheduleWindowBg(bg, text) {
+    const key = `${bg}|${text}`;
+    if (lastWindowBg === key) return;
+    lastWindowBg = key;
+    pendingWindowBg = [bg, text];
+    if (bgRaf) return;
+    bgRaf = requestAnimationFrame(() => {
+      bgRaf = 0;
+      if (!pendingWindowBg) return;
+      const [b, t] = pendingWindowBg;
+      pendingWindowBg = null;
+      window.slate.setWindowBg(b, t);
+    });
+  }
+
+  function syncCustomSwatch() {
+    const chip = themeGrid.querySelector('.swatch[data-theme="custom"] .chip');
+    if (!chip) return;
+    chip.style.background = customTheme.bg;
+    const bar = chip.querySelector('i.bar');
+    const l1 = chip.querySelector('i.l1');
+    const l2 = chip.querySelector('i.l2');
+    if (bar) bar.style.background = customTheme.accent;
+    if (l1) l1.style.background = customTheme.text;
+    if (l2) l2.style.background = VARS.custom['--muted'];
+  }
+
+  function applyCustomThemeColors(ct, save) {
+    if (!ct || typeof ct !== 'object') return;
+    if (/^#[0-9a-fA-F]{6}$/.test(ct.bg || '')) customTheme.bg = ct.bg;
+    if (/^#[0-9a-fA-F]{6}$/.test(ct.text || '')) customTheme.text = ct.text;
+    if (/^#[0-9a-fA-F]{6}$/.test(ct.accent || '')) customTheme.accent = ct.accent;
+    VARS.custom = buildCustomThemeVars(customTheme);
+    const entry = THEMES.find((t) => t.key === 'custom');
+    if (entry) entry.vars = VARS.custom;
+    if (ctBgEl) ctBgEl.value = customTheme.bg;
+    if (ctTextEl) ctTextEl.value = customTheme.text;
+    if (ctAccentEl) ctAccentEl.value = customTheme.accent;
+    syncCustomSwatch();
+    if (currentThemeKey() === 'custom') applyTheme('custom');
+    if (save) window.slate.setPrefs({ customTheme: { ...customTheme } });
+  }
 
   function applyTheme(key) {
     const theme = THEMES.find((t) => t.key === key) || THEMES[0];
@@ -191,9 +269,12 @@
     }
     document.documentElement.dataset.theme = theme.key;
     localStorage.setItem('slate-theme', theme.key);
-    if (lastWindowBg !== vars['--bg']) {
-      lastWindowBg = vars['--bg'];
-      window.slate.setWindowBg(vars['--bg']);
+    scheduleWindowBg(vars['--bg'], vars['--text']);
+    if (customThemeRow) customThemeRow.hidden = theme.key !== 'custom';
+    if (theme.key === 'custom') {
+      if (ctBgEl) ctBgEl.value = customTheme.bg;
+      if (ctTextEl) ctTextEl.value = customTheme.text;
+      if (ctAccentEl) ctAccentEl.value = customTheme.accent;
     }
 
     themeGrid.querySelectorAll('.swatch').forEach((el) => {
@@ -919,10 +1000,14 @@
     const mr = lmEl.getBoundingClientRect();
     const len = end - start;
     const range = document.createRange();
-    range.setStart(lmUrl, 0);
     const spans = [];
     let pos = 0;
     while (pos < len) {
+      // The range must start on THIS line's first char: a stale start at
+      // offset 0 spans every earlier line too, so the "one rect" test never
+      // passes and the search collapses (each wrapped line then measured a
+      // bogus 1-char span at line 1's rect).
+      range.setStart(lmUrl, pos);
       // Largest e such that [pos, e) still sits on one visual line.
       let lo = pos + 1;
       let hi = len;
@@ -933,7 +1018,9 @@
         else hi = mid - 1;
       }
       range.setEnd(lmUrl, lo);
-      const r = range.getClientRects()[0];
+      const rects = range.getClientRects();
+      const r = rects[0];
+      if (!r) break; // degenerate layout (e.g. mirror hidden) — bail, not crash
       spans.push({ left: r.left - mr.left, top: r.top - mr.top,
         width: Math.max(6, r.width), from: start + pos, to: start + lo });
       pos = lo;
@@ -1713,8 +1800,15 @@
     const plain = text.replace(IMAGE_RE, '[image]');
     const words = countWords(text);
     const body = plain.slice(0, 1400);
+    const dupBtn = trashView
+      ? ''
+      : `<button class="ghost icon-only p-dup" type="button" title="Duplicate note" aria-label="Duplicate note">` +
+        `<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">` +
+        `<rect x="5" y="5" width="8.5" height="8.5" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.35"/>` +
+        `<path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2H3.5A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5" fill="none" stroke="currentColor" stroke-width="1.35"/>` +
+        `</svg></button>`;
     previewEl.innerHTML =
-      `<div class="p-title">${escapeHtml(note.title || 'Untitled')}</div>` +
+      `<div class="p-head"><div class="p-title">${escapeHtml(note.title || 'Untitled')}</div>${dupBtn}</div>` +
       `<div class="p-date">${formatDate(note.mtime)} · ${words.toLocaleString()} ${words === 1 ? 'word' : 'words'}</div>` +
       `<div class="p-body">${escapeHtml(body)}${plain.length > 1400 ? '…' : ''}</div>`;
     previewEl.classList.add('visible');
@@ -1751,6 +1845,7 @@
     results.classList.toggle('trash-mode', trashView);
     if (btnSelectMode) btnSelectMode.setAttribute('aria-pressed', String(selectMode));
     if (btnTrashView) btnTrashView.setAttribute('aria-pressed', String(trashView));
+    if (btnEmptyTrash) btnEmptyTrash.hidden = !trashView || !items.length;
     swBulkEl.hidden = !selectMode;
     if (selectMode) {
       const n = checkedPaths.size;
@@ -1765,34 +1860,6 @@
         btnBulkPrimary.disabled = n === 0;
       }
     }
-    if (swHintEl) {
-      if (selectMode) {
-        swHintEl.innerHTML =
-          `<span>Click checkboxes to select</span>` +
-          `<span><kbd>Shift</kbd> range</span>` +
-          `<span><kbd>Esc</kbd> done</span>`;
-      } else if (trashView) {
-        swHintEl.innerHTML =
-          `<span><kbd>Enter</kbd> restore</span>` +
-          `<span><kbd>Esc</kbd> back</span>`;
-      } else {
-        swHintEl.innerHTML =
-          `<span><kbd>Enter</kbd> open</span>` +
-          `<span><kbd>Esc</kbd> close</span>`;
-      }
-    }
-  }
-
-  function refreshTrashBadge() {
-    if (!window.slate.listTrash || !trashBadgeEl) return;
-    window.slate
-      .listTrash()
-      .then((list) => {
-        const count = Array.isArray(list) ? list.length : 0;
-        trashBadgeEl.textContent = String(count);
-        trashBadgeEl.hidden = count === 0;
-      })
-      .catch(() => {});
   }
 
   function renderResults(list, keepPath) {
@@ -1823,7 +1890,7 @@
         const g = groupLabelFor(n);
         if (g !== lastGroup) {
           lastGroup = g;
-          html.push(`<li class="group-head" aria-hidden="true">${escapeHtml(g)}</li>`);
+          html.push(`<li class="group-head" data-group="${escapeHtml(g)}" aria-hidden="true">${escapeHtml(g)}</li>`);
         }
       }
       const snipHtml = escapeHtml(n.preview || '');
@@ -1837,7 +1904,7 @@
         ? `<button class="row-restore" type="button" tabindex="-1" title="Restore note">Restore</button>`
         : `<button class="pin" type="button" tabindex="-1" title="${pinned ? 'Unpin' : 'Pin to top'}" aria-label="${pinned ? 'Unpin note' : 'Pin note'}">${pinned ? '★' : '☆'}</button>`;
       html.push(
-        `<li data-i="${i}"${cls.length ? ` class="${cls.join(' ')}"` : ''}>
+        `<li data-i="${i}"${trashView ? '' : ' draggable="true"'}${cls.length ? ` class="${cls.join(' ')}"` : ''}>
           <span class="row-check" aria-hidden="true">${checked ? '✓' : ''}</span>
           ${rightBtn}
           <div class="r-title">${escapeHtml(n.title)}</div>
@@ -1924,7 +1991,6 @@
     listToken = 0;
     swStatePromise = null; // re-rank against what the other surface wrote
     refreshList();
-    refreshTrashBadge();
     topbar.classList.add('visible');
   }
 
@@ -1977,7 +2043,6 @@
         return;
       }
       toast('Restored');
-      refreshTrashBadge();
       refreshList();
     });
   }
@@ -1994,7 +2059,6 @@
       }
       toast(count === 1 ? 'Restored 1 note' : `Restored ${count} notes`);
       setSelectMode(false);
-      refreshTrashBadge();
       refreshList();
     });
   }
@@ -2010,7 +2074,6 @@
       if (!Array.isArray(moved) || !moved.length) return;
       if (openWasDeleted) currentFilePath = null;
       setSelectMode(false);
-      refreshTrashBadge();
       refreshList();
       toast(moved.length === 1 ? 'Moved to trash' : `Moved ${moved.length} notes to trash`, 7000, {
         label: 'Restore',
@@ -2024,7 +2087,6 @@
               return;
             }
             toast(restored.length === 1 ? 'Restored' : `Restored ${restored.length} notes`);
-            refreshTrashBadge();
             refreshList();
             if (openWasDeleted && restored.length === 1 && !dirty && currentFilePath === null) {
               openNote(restored[0]);
@@ -2067,9 +2129,49 @@
 
   /* ------------------------------ settings ------------------------------ */
 
+  function refreshOrphanInfo() {
+    if (!orphanRowEl || !orphanMetaEl || !window.slate.orphanImagesCount) return;
+    window.slate
+      .orphanImagesCount()
+      .then((n) => {
+        if (!n) {
+          orphanRowEl.hidden = true;
+          return;
+        }
+        orphanMetaEl.textContent = `${n} unused ${n === 1 ? 'image' : 'images'}`;
+        orphanRowEl.hidden = false;
+      })
+      .catch(() => {
+        orphanRowEl.hidden = true;
+      });
+  }
+
+  const COLUMN_WIDTHS = { narrow: '36rem', medium: '44rem', wide: '58rem' };
+  let currentColumnWidth = 'medium';
+
+  function applyColumnWidth(preset) {
+    const key = COLUMN_WIDTHS[preset] ? preset : 'medium';
+    currentColumnWidth = key;
+    wrapEl.style.maxWidth = COLUMN_WIDTHS[key];
+    document.querySelectorAll('.width-pill').forEach((btn) => {
+      btn.classList.toggle('sel', btn.dataset.width === key);
+    });
+    autoGrow();
+    refreshImagesNow();
+  }
+
+  document.querySelectorAll('.width-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      applyColumnWidth(btn.dataset.width);
+      window.slate.setPrefs({ columnWidth: currentColumnWidth });
+    });
+  });
+
   function refreshSettingsInfo() {
-    window.slate.getSettings().then(({ notesDir, browserUrl, font, fontSize, lineSpacing, importedFonts: imported, launchOnStartup }) => {
+    window.slate.getSettings().then(({ notesDir, browserUrl, font, fontSize, lineSpacing, importedFonts: imported, launchOnStartup, customTheme: ct, columnWidth }) => {
       paintAutostart(launchOnStartup);
+      if (ct) applyCustomThemeColors(ct, false);
+      if (columnWidth) applyColumnWidth(columnWidth);
       folderPathEl.textContent = notesDir;
       folderPathEl.title = notesDir;
       if (browserUrlEl) {
@@ -2088,6 +2190,7 @@
     refreshCount().then((n) => {
       folderMetaEl.textContent = `${n.toLocaleString()} ${n === 1 ? 'note' : 'notes'} saved`;
     });
+    refreshOrphanInfo();
   }
 
   function openSettings() {
@@ -2101,8 +2204,29 @@
     settingsEl.querySelector('.settings-panel').focus();
   }
 
+  const btnShortcutsInfo = $('btn-shortcuts-info');
+  const shortcutsPopover = $('shortcuts-popover');
+
+  function setShortcutsPopover(open) {
+    if (!shortcutsPopover || !btnShortcutsInfo) return;
+    shortcutsPopover.hidden = !open;
+    btnShortcutsInfo.setAttribute('aria-expanded', String(open));
+  }
+
+  on(btnShortcutsInfo, 'click', (e) => {
+    e.stopPropagation();
+    setShortcutsPopover(shortcutsPopover && shortcutsPopover.hidden);
+  });
+
+  on(settingsEl, 'click', (e) => {
+    if (shortcutsPopover && !shortcutsPopover.hidden && !e.target.closest('#shortcuts-popover') && !e.target.closest('#btn-shortcuts-info')) {
+      setShortcutsPopover(false);
+    }
+  });
+
   function closeSettings() {
     if (!settingsEl.classList.contains('open')) return;
+    setShortcutsPopover(false);
     settingsEl.classList.remove('open');
     settingsEl.setAttribute('aria-hidden', 'true');
     editor.focus({ preventScroll: true });
@@ -2143,9 +2267,12 @@
   editor.addEventListener('keydown', (e) => {
     if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
       e.preventDefault();
-      const { selectionStart: s, selectionEnd: end } = editor;
-      editor.setRangeText('  ', s, end, 'end');
-      editor.dispatchEvent(new Event('input'));
+      // Use execCommand so Tab inserts stay on the native Ctrl+Z undo stack.
+      if (!document.execCommand('insertText', false, '  ')) {
+        const { selectionStart: s, selectionEnd: end } = editor;
+        editor.setRangeText('  ', s, end, 'end');
+        editor.dispatchEvent(new Event('input'));
+      }
     }
     // Moving the caret or asking out releases a selected picture.
     if (e.key === 'Escape' || /^(Arrow\w+|Home|End|PageUp|PageDown)$/.test(e.key)) {
@@ -2276,16 +2403,52 @@
     }, 16);
   });
 
-  // Ctrl+V with a screenshot in the clipboard goes straight into the note.
+  // Smart paste: images go straight into the note, and pasted URLs shed common
+  // tracking parameters (utm_*, fbclid, gclid, etc.) automatically.
+  const TRACKING_PARAM_RE = /^(utm_|fbclid$|gclid$|mc_cid$|mc_eid$|ref_src$|igshid$|si$)/i;
+  function cleanPastedUrl(raw) {
+    const trimmed = raw.trim();
+    if (!/^https?:\/\/\S+$/i.test(trimmed)) return null;
+    try {
+      const u = new URL(trimmed);
+      let changed = false;
+      for (const k of [...u.searchParams.keys()]) {
+        if (TRACKING_PARAM_RE.test(k)) {
+          u.searchParams.delete(k);
+          changed = true;
+        }
+      }
+      return changed ? u.toString() : null;
+    } catch {
+      return null;
+    }
+  }
+
   editor.addEventListener('paste', (e) => {
-    const items = e.clipboardData && e.clipboardData.items;
-    if (!items) return;
-    for (const item of items) {
-      if (item.type && item.type.indexOf('image/') === 0) {
+    const cd = e.clipboardData;
+    const text = cd && cd.getData ? cd.getData('text/plain') : '';
+    // Prefer plain text when clipboard carries both text and a bitmap preview
+    // (common when copying from Word, Excel, or webpages).
+    if (text) {
+      const cleaned = cleanPastedUrl(text);
+      if (cleaned) {
         e.preventDefault();
-        const file = item.getAsFile();
-        if (file) insertImageFile(file);
-        return;
+        if (!document.execCommand('insertText', false, cleaned)) {
+          editor.setRangeText(cleaned, editor.selectionStart, editor.selectionEnd, 'end');
+          editor.dispatchEvent(new Event('input'));
+        }
+      }
+      return;
+    }
+    const items = cd && cd.items;
+    if (items) {
+      for (const item of items) {
+        if (item.type && item.type.indexOf('image/') === 0) {
+          e.preventDefault();
+          const file = item.getAsFile();
+          if (file) insertImageFile(file);
+          return;
+        }
       }
     }
   });
@@ -2376,14 +2539,94 @@
     openNote(items[i].filePath);
   });
 
+  // Drag a note row onto the top ("Pinned") area to pin, or below to unpin.
+  let dragNoteIndex = -1;
+  results.addEventListener('dragstart', (e) => {
+    if (trashView || selectMode) return;
+    const li = e.target.closest('li[data-i]');
+    if (!li) return;
+    dragNoteIndex = Number(li.dataset.i);
+    li.classList.add('dragging');
+    results.classList.add('drag-pin-zone');
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', String(dragNoteIndex));
+    }
+  });
+  results.addEventListener('dragend', () => {
+    dragNoteIndex = -1;
+    results.classList.remove('drag-pin-zone');
+    results.querySelectorAll('li.dragging').forEach((el) => el.classList.remove('dragging'));
+  });
+  results.addEventListener('dragover', (e) => {
+    if (dragNoteIndex < 0) return;
+    e.preventDefault();
+  });
+  results.addEventListener('drop', (e) => {
+    if (dragNoteIndex < 0) return;
+    e.preventDefault();
+    const note = items[dragNoteIndex];
+    dragNoteIndex = -1;
+    results.classList.remove('drag-pin-zone');
+    if (!note) return;
+    const targetLi = e.target.closest('li[data-i], li.group-head');
+    const pinArea = targetLi
+      ? targetLi.dataset.group === 'Pinned' || (targetLi.dataset.i !== undefined && pinSet.has(items[Number(targetLi.dataset.i)].filePath))
+      : e.clientY < results.getBoundingClientRect().top + 56;
+    const isPinned = pinSet.has(note.filePath);
+    if (pinArea !== isPinned) togglePin(note);
+  });
+
+  // Duplicate button inside the preview header.
+  on(previewEl, 'click', (e) => {
+    if (!e.target.closest('.p-dup')) return;
+    const note = items[selected];
+    if (!note || !window.slate.duplicateNote) return;
+    window.slate.duplicateNote(note.filePath).then((copyPath) => {
+      if (!copyPath) {
+        toast('Could not duplicate note');
+        return;
+      }
+      toast('Duplicated note', 1600);
+      refreshList(copyPath);
+    });
+  });
+
   on(swCloseBtn, 'click', closeSwitcher);
 
   on(btnSelectMode, 'click', () => {
     setSelectMode(!selectMode);
   });
 
+  on(btnEmptyTrash, 'click', () => {
+    if (!trashView || !window.slate.emptyTrash) return;
+    window.slate.emptyTrash().then((n) => {
+      toast(n ? `Emptied ${n} ${n === 1 ? 'item' : 'items'}` : 'Trash is already empty', 2000);
+      refreshList();
+    });
+  });
+
   on(btnTrashView, 'click', () => {
     setTrashView(!trashView);
+  });
+
+  const wireCustomPicker = (el, key) => {
+    on(el, 'input', () => applyCustomThemeColors({ [key]: el.value }, false));
+    on(el, 'change', () => applyCustomThemeColors({ [key]: el.value }, true));
+  };
+  wireCustomPicker(ctBgEl, 'bg');
+  wireCustomPicker(ctTextEl, 'text');
+  wireCustomPicker(ctAccentEl, 'accent');
+  on($('btn-ct-reset'), 'click', () => {
+    applyCustomThemeColors({ ...DEFAULT_CUSTOM_THEME }, true);
+  });
+
+  on(btnCleanupOrphans, 'click', () => {
+    if (!window.slate.cleanupOrphanImages) return;
+    window.slate.cleanupOrphanImages().then((n) => {
+      toast(n ? `Moved ${n} unused ${n === 1 ? 'image' : 'images'} to trash` : 'No unused images found');
+      refreshOrphanInfo();
+    });
   });
 
   on(btnSelectAll, 'click', () => {
@@ -2435,6 +2678,19 @@
   on($('btn-settings'), 'click', () => {
     settingsEl.classList.contains('open') ? closeSettings() : openSettings();
   });
+
+  if (window.slate.isDesktop && window.slate.winClose) {
+    document.body.classList.add('is-desktop');
+    const tb = $('titlebar');
+    on(tb, 'mousedown', (e) => {
+      if (e.button !== 0 || e.target.closest('.win-controls')) return;
+      if (e.detail === 2) window.slate.winToggleMaximize();
+      else window.slate.winStartDrag();
+    });
+    on($('win-min'), 'click', () => window.slate.winMinimize());
+    on($('win-max'), 'click', () => window.slate.winToggleMaximize());
+    on($('win-close'), 'click', () => window.slate.winClose());
+  }
   on($('settings-close'), 'click', closeSettings);
   on($('btn-choose-folder'), 'click', chooseFolder);
   on($('btn-open-folder'), 'click', () => window.slate.openFolder());
@@ -2681,12 +2937,14 @@
   // Sync the theme through settings.json: inherit the server's choice on
   // startup (unless the user just picked one), or publish ours if the
   // server has none yet (first run after the migration to Papyrus).
-  window.slate.getSettings().then(({ theme, font, fontSize, lineSpacing, importedFonts: imported }) => {
+  window.slate.getSettings().then(({ theme, font, fontSize, lineSpacing, importedFonts: imported, customTheme: ct, columnWidth }) => {
     importedFonts = Array.isArray(imported) ? imported : [];
     buildFontGrid();
+    if (ct) applyCustomThemeColors(ct, false);
+    if (columnWidth) applyColumnWidth(columnWidth);
     if (!themeTouched) {
-      if (theme && theme !== currentThemeKey()) applyTheme(theme);
-      else if (!theme) window.slate.setPrefs({ theme: currentThemeKey() });
+      if (theme && VARS[theme] && theme !== currentThemeKey()) applyTheme(theme);
+      else if (!theme || !VARS[theme]) window.slate.setPrefs({ theme: currentThemeKey() });
     }
     applySpacing(lineSpacing || DEFAULT_LINE_SPACING);
     // Register imported font files first so the editor renders in them.

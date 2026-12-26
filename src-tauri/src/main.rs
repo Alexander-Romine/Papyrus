@@ -68,6 +68,26 @@ fn restore_notes(state: State<'_, SharedState>, file_paths: Vec<String>) -> Vec<
 }
 
 #[tauri::command]
+fn duplicate_note(state: State<'_, SharedState>, file_path: String) -> Option<String> {
+    state.duplicate_note(&file_path)
+}
+
+#[tauri::command]
+fn empty_trash(state: State<'_, SharedState>) -> usize {
+    state.empty_trash()
+}
+
+#[tauri::command]
+fn orphan_images_count(state: State<'_, SharedState>) -> usize {
+    state.orphan_images().len()
+}
+
+#[tauri::command]
+fn cleanup_orphan_images(state: State<'_, SharedState>) -> usize {
+    state.cleanup_orphan_images()
+}
+
+#[tauri::command]
 fn switcher_state(state: State<'_, SharedState>) -> SwitcherState {
     state.switcher_snapshot()
 }
@@ -145,22 +165,53 @@ fn open_browser(state: State<'_, SharedState>) {
 }
 
 #[tauri::command]
-fn set_window_bg(window: tauri::WebviewWindow, cache: State<'_, UiCache>, color: String) {
+fn win_minimize(window: tauri::WebviewWindow) {
+    let _ = window.minimize();
+}
+
+#[tauri::command]
+fn win_toggle_maximize(window: tauri::WebviewWindow) {
+    if window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+    } else {
+        let _ = window.maximize();
+    }
+}
+
+#[tauri::command]
+fn win_close(window: tauri::WebviewWindow) {
+    let _ = window.close();
+}
+
+#[tauri::command]
+fn win_start_drag(window: tauri::WebviewWindow) {
+    let _ = window.start_dragging();
+}
+
+fn parse_hex(color: &str) -> Option<(u8, u8, u8)> {
     if color.len() != 7 || !color.starts_with('#') {
-        return;
+        return None;
     }
+    Some((
+        u8::from_str_radix(&color[1..3], 16).ok()?,
+        u8::from_str_radix(&color[3..5], 16).ok()?,
+        u8::from_str_radix(&color[5..7], 16).ok()?,
+    ))
+}
+
+#[tauri::command]
+fn set_window_bg(window: tauri::WebviewWindow, cache: State<'_, UiCache>, color: String, text_color: Option<String>) {
+    let Some(bg) = parse_hex(&color) else {
+        return;
+    };
+    let fg_str = text_color.as_deref().unwrap_or("");
+    let cache_key = format!("{color}|{fg_str}");
     let mut last = cache.last_bg.lock().unwrap();
-    if *last == color {
+    if *last == cache_key {
         return;
     }
-    if let (Ok(r), Ok(g), Ok(b)) = (
-        u8::from_str_radix(&color[1..3], 16),
-        u8::from_str_radix(&color[3..5], 16),
-        u8::from_str_radix(&color[5..7], 16),
-    ) {
-        let _ = window.set_background_color(Some(tauri::window::Color(r, g, b, 255)));
-        *last = color;
-    }
+    let _ = window.set_background_color(Some(tauri::window::Color(bg.0, bg.1, bg.2, 255)));
+    *last = cache_key;
 }
 
 fn load_window_state(state: &AppState) -> WindowState {
@@ -193,11 +244,32 @@ fn save_window_state(window: &tauri::Window, state: &AppState, cache: &UiCache) 
     }
 }
 
+#[cfg(windows)]
+fn trim_working_set() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn SetProcessWorkingSetSize(process: isize, min: usize, max: usize) -> i32;
+    }
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
 fn show_main(app: &tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
+        return;
+    }
+    // Window was destroyed on close-to-tray to free WebView2 RAM — recreate maximized cleanly.
+    if let Some(cfg) = app.config().app.windows.first() {
+        if let Ok(win) = tauri::WebviewWindowBuilder::from_config(app, cfg).and_then(|b| b.build()) {
+            let _ = win.maximize();
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
     }
 }
 
@@ -205,9 +277,14 @@ fn main() {
     let state = Arc::new(AppState::new());
     let initial_ws = load_window_state(&state);
     server::start_server(Arc::clone(&state));
+    AppState::start_background_tasks(Arc::clone(&state));
     let hide_on_launch = std::env::args().any(|a| a == "--background-start" || a == "--open-to-browser");
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main(app);
+            let _ = app.emit("app:new-note", ());
+        }))
         .manage(Arc::clone(&state))
         .manage(UiCache {
             last_bg: Mutex::new(String::new()),
@@ -222,6 +299,10 @@ fn main() {
             delete_notes,
             restore_note,
             restore_notes,
+            duplicate_note,
+            empty_trash,
+            orphan_images_count,
+            cleanup_orphan_images,
             switcher_state,
             touch_note,
             pin_note,
@@ -238,22 +319,23 @@ fn main() {
             choose_folder,
             open_browser,
             set_window_bg,
+            win_minimize,
+            win_toggle_maximize,
+            win_close,
+            win_start_drag,
         ])
         .setup(move |app| {
+            server::set_app_handle(app.handle().clone());
             if let Some(win) = app.get_webview_window("main") {
-                if let (Some(w), Some(h)) = (initial_ws.width, initial_ws.height) {
-                    if w.is_finite() && h.is_finite() && w >= 460.0 && h >= 380.0 {
-                        let _ = win.set_size(tauri::LogicalSize::new(w, h));
-                    }
-                }
-                if let (Some(x), Some(y)) = (initial_ws.x, initial_ws.y) {
-                    if x.is_finite() && y.is_finite() && x > -10000.0 && y > -10000.0 {
-                        let _ = win.set_position(tauri::LogicalPosition::new(x, y));
-                    }
-                }
                 if !hide_on_launch {
+                    let _ = win.maximize();
                     let _ = win.show();
                     let _ = win.set_focus();
+                } else {
+                    // Background start: keep tray + localhost alive with ZERO WebView2 RAM.
+                    let _ = win.destroy();
+                    #[cfg(windows)]
+                    trim_working_set();
                 }
             }
 
@@ -272,7 +354,9 @@ fn main() {
                     .on_menu_event(|app, event| match event.id().as_ref() {
                         "open" => show_main(app),
                         "quit" => {
+                            let st = app.state::<SharedState>();
                             let _ = app.emit("app:flush", ());
+                            st.flush_switcher();
                             app.exit(0);
                         }
                         _ => {}
@@ -297,11 +381,29 @@ fn main() {
                 let state = window.state::<SharedState>();
                 let cache = window.state::<UiCache>();
                 let _ = window.emit("app:flush", ());
+                state.flush_switcher();
                 save_window_state(window, &state, &cache);
                 let _ = window.hide();
+                let win_clone = window.clone();
+                std::thread::spawn(move || {
+                    // Let any final in-flight save finish, then destroy WebView2 to free ~200+ MB RAM.
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    let _ = win_clone.destroy();
+                    #[cfg(windows)]
+                    trim_working_set();
+                });
                 api.prevent_close();
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Papyrus");
+        .build(tauri::generate_context!())
+        .expect("error while running Papyrus")
+        .run(|_app, event| {
+            // Keep the process alive in the tray (and serving localhost:7331) when
+            // the window is destroyed to free WebView2 memory.
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if code.is_none() {
+                    api.prevent_exit();
+                }
+            }
+        });
 }

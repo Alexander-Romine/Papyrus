@@ -5,10 +5,25 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:" />
   <title>Papyrus</title>
-  <link rel="icon" href="icon.ico?v=20261026">
+  <link rel="icon" type="image/png" href="favicon.png?v=20261224-cream">
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
+  <!-- Frameless custom title bar (desktop only): window controls only -->
+  <div id="titlebar" class="titlebar">
+    <div class="win-controls">
+      <button id="win-min" class="win-btn" type="button" title="Minimize" aria-label="Minimize">
+        <svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2 6h8" stroke="currentColor" stroke-width="1.2"/></svg>
+      </button>
+      <button id="win-max" class="win-btn" type="button" title="Maximize / Restore" aria-label="Maximize">
+        <svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><rect x="2.2" y="2.2" width="7.6" height="7.6" fill="none" stroke="currentColor" stroke-width="1.15"/></svg>
+      </button>
+      <button id="win-close" class="win-btn win-close" type="button" title="Close" aria-label="Close">
+        <svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.25"/></svg>
+      </button>
+    </div>
+  </div>
+
   <!-- Chrome stays hidden until you move the mouse -->
   <header id="topbar">
     <div class="tb-group">
@@ -58,14 +73,22 @@
       <div class="sw-top">
         <h2 id="sw-title" class="sw-title">Notes</h2>
         <div class="sw-actions">
-          <button id="btn-select-mode" class="sw-chip" type="button" title="Select multiple notes" aria-pressed="false">
-            <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+          <button id="btn-select-mode" class="ghost icon-only sw-icon" type="button" title="Select multiple notes" aria-label="Select multiple notes" aria-pressed="false">
+            <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
               <rect x="2.2" y="2.2" width="11.6" height="11.6" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
               <path d="M5.2 8.2l2 2 3.8-4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
-            Select
           </button>
-          <button id="btn-trash-view" class="sw-chip" type="button" title="View recently deleted notes" aria-pressed="false">Trash<span id="trash-badge" class="trash-badge" hidden></span></button>
+          <button id="btn-empty-trash" class="ghost icon-only sw-icon sw-empty-trash" type="button" title="Empty trash permanently" aria-label="Empty trash permanently" hidden>
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <path d="M2.5 4.2h11M6 4.2V2.9a.7.7 0 0 1 .7-.7h2.6a.7.7 0 0 1 .7.7v1.3M4.2 4.2l.6 8.5a1 1 0 0 0 1 .9h4.4a1 1 0 0 0 1-.9l.6-8.5M6.3 7l3.4 3.4M9.7 7l-3.4 3.4" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+          <button id="btn-trash-view" class="ghost icon-only sw-icon" type="button" title="Trash" aria-label="Trash" aria-pressed="false">
+            <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+              <path d="M2.5 4.2h11M6 4.2V2.9a.7.7 0 0 1 .7-.7h2.6a.7.7 0 0 1 .7.7v1.3M4.2 4.2l.6 8.5a1 1 0 0 0 1 .9h4.4a1 1 0 0 0 1-.9l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
           <button id="sw-close" class="ghost icon-only sw-close" type="button" title="Close (Esc)" aria-label="Close">
             <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
               <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
@@ -85,10 +108,6 @@
         <ul id="results"></ul>
         <div id="preview" aria-hidden="true"></div>
       </div>
-      <div id="sw-hint" class="hint">
-        <span><kbd>Enter</kbd> open</span>
-        <span><kbd>Esc</kbd> close</span>
-      </div>
     </div>
   </div>
 
@@ -107,6 +126,21 @@
       <section>
         <h3>Theme</h3>
         <div id="theme-grid" class="theme-grid"></div>
+        <div id="custom-theme-row" class="custom-theme-row" hidden>
+          <label class="ct-field">
+            <span class="tool-label">Background</span>
+            <input id="ct-bg" type="color" class="accent-picker" value="#f6efe2" aria-label="Custom background color" />
+          </label>
+          <label class="ct-field">
+            <span class="tool-label">Text</span>
+            <input id="ct-text" type="color" class="accent-picker" value="#3b3226" aria-label="Custom text color" />
+          </label>
+          <label class="ct-field">
+            <span class="tool-label">Accent</span>
+            <input id="ct-accent" type="color" class="accent-picker" value="#8a6218" aria-label="Custom accent color" />
+          </label>
+          <button id="btn-ct-reset" class="pill ct-reset" type="button" title="Reset custom theme colors">Reset</button>
+        </div>
       </section>
 
       <section>
@@ -127,6 +161,14 @@
             <button id="btn-spacing-down" class="step" title="Tighter">−</button>
             <input id="spacing-value" class="size-value" type="text" inputmode="decimal" value="1.5" aria-label="Line spacing" autocomplete="off" spellcheck="false">
             <button id="btn-spacing-up" class="step" title="Looser">+</button>
+          </span>
+        </div>
+        <div class="font-tools spacing-row">
+          <span class="tool-label">Width</span>
+          <span class="width-pills" role="group" aria-label="Writing column width">
+            <button class="width-pill" type="button" data-width="narrow">Narrow</button>
+            <button class="width-pill sel" type="button" data-width="medium">Medium</button>
+            <button class="width-pill" type="button" data-width="wide">Wide</button>
           </span>
         </div>
       </section>
@@ -151,22 +193,34 @@
           <button id="btn-open-folder" class="pill">Open folder</button>
           <span id="folder-meta" class="folder-meta"></span>
         </div>
-      </section>
-
-      <section>
-        <h3>Use in a browser</h3>
-        <div class="folder-row">
-          <code id="browser-url" class="browser-url"></code>
-          <button id="btn-open-browser" class="pill">Open in browser</button>
+        <div id="orphan-row" class="folder-row orphan-row" hidden>
+          <span id="orphan-meta" class="tool-label"></span>
+          <button id="btn-cleanup-orphans" class="pill" type="button">Move to trash</button>
         </div>
       </section>
 
       <section>
-        <h3>Shortcuts</h3>
-        <div class="sc-grid">
-          <div class="sc"><span class="keys"><kbd>Ctrl</kbd><kbd>N</kbd></span><span>New page</span></div>
-          <div class="sc"><span class="keys"><kbd>Ctrl</kbd><kbd>P</kbd></span><span>Notes</span></div>
-          <div class="sc"><span class="keys"><kbd>Ctrl</kbd><kbd>,</kbd></span><span>Settings</span></div>
+        <h3>Use in a browser</h3>
+        <div class="folder-row browser-row">
+          <code id="browser-url" class="browser-url"></code>
+          <button id="btn-open-browser" class="pill">Open in browser</button>
+          <div class="sc-info-wrap">
+            <div id="shortcuts-popover" class="sc-popover" role="tooltip" hidden>
+              <div class="sc-pop-title">Shortcuts</div>
+              <div class="sc-pop-list">
+                <div class="sc"><span class="keys"><kbd>Ctrl</kbd><kbd>N</kbd></span><span>New page</span></div>
+                <div class="sc"><span class="keys"><kbd>Ctrl</kbd><kbd>P</kbd></span><span>Notes</span></div>
+                <div class="sc"><span class="keys"><kbd>Ctrl</kbd><kbd>,</kbd></span><span>Settings</span></div>
+                <div class="sc"><span class="keys"><kbd>Esc</kbd></span><span>Close overlay</span></div>
+              </div>
+            </div>
+            <button id="btn-shortcuts-info" class="ghost icon-only sc-info-btn" type="button" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" aria-expanded="false" aria-controls="shortcuts-popover">
+              <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+                <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.45"/>
+                <path d="M8 7.2v3.6M8 4.9v.05" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/>
+              </svg>
+            </button>
+          </div>
         </div>
       </section>
     </div>

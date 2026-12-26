@@ -12,11 +12,14 @@
       {
         "label": "main",
         "title": "Papyrus",
-        "width": 1000,
-        "height": 780,
+        "width": 1100,
+        "height": 800,
         "minWidth": 460,
         "minHeight": 380,
-        "visible": false
+        "maximized": true,
+        "decorations": false,
+        "visible": false,
+        "additionalBrowserArgs": "--disable-background-networking --disable-component-update --disable-domain-reliability --disable-sync --no-first-run --no-service-autorun --no-pings --disable-breakpad --disable-hang-monitor --disable-speech-api --disable-default-apps --disable-field-trial-config --renderer-process-limit=1 --disable-extensions --disable-features=msSmartScreenProtection,Translate,MediaRouter,OptimizationHints,InterestFeedContentSuggestions,BackForwardCache,CalculateNativeWinOcclusion,MediaSessionService,msEdgeCollections,msEdgeSidebar,msEdgeTranslate,msEdgeShopping"
       }
     ],
     "security": {

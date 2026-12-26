@@ -8,22 +8,17 @@ edition = "2021"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-ico"] }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rfd = "0.15"
 base64 = "0.22"
-dirs = "5"
-chrono = "0.4"
 flate2 = "1"
-open = "5"
-
-[target.'cfg(windows)'.dependencies]
-winreg = "0.52"
 
 [profile.release]
-lto = true
+lto = "fat"
 codegen-units = 1
 strip = true
-opt-level = "s"
+opt-level = "z"
 panic = "abort"
