@@ -64,8 +64,12 @@
     <span id="saved-flag" class="saved-flag" aria-live="polite"></span>
   </footer>
 
-  <div id="toast" role="status"></div>
   <div id="link-tip" aria-hidden="true"></div>
+  <div id="note-ctx" class="note-ctx" role="menu" aria-hidden="true">
+    <button type="button" class="note-ctx-item" data-action="pin" role="menuitem">Pin to top</button>
+    <button type="button" class="note-ctx-item" data-action="duplicate" role="menuitem">Duplicate</button>
+    <button type="button" class="note-ctx-item danger" data-action="delete" role="menuitem">Delete</button>
+  </div>
 
   <!-- Notes browser: recent-first list with multi-select and trash -->
   <div id="switcher" class="overlay" aria-hidden="true">
@@ -77,11 +81,6 @@
             <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
               <rect x="2.2" y="2.2" width="11.6" height="11.6" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
               <path d="M5.2 8.2l2 2 3.8-4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-          </button>
-          <button id="btn-empty-trash" class="ghost icon-only sw-icon sw-empty-trash" type="button" title="Empty trash permanently" aria-label="Empty trash permanently" hidden>
-            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-              <path d="M2.5 4.2h11M6 4.2V2.9a.7.7 0 0 1 .7-.7h2.6a.7.7 0 0 1 .7.7v1.3M4.2 4.2l.6 8.5a1 1 0 0 0 1 .9h4.4a1 1 0 0 0 1-.9l.6-8.5M6.3 7l3.4 3.4M9.7 7l-3.4 3.4" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
           </button>
           <button id="btn-trash-view" class="ghost icon-only sw-icon" type="button" title="Trash" aria-label="Trash" aria-pressed="false">
@@ -104,6 +103,7 @@
           <button id="btn-bulk-cancel" class="sw-chip" type="button">Done</button>
         </div>
       </div>
+      <p id="sw-error" class="sw-error" role="status"></p>
       <div class="sw-body">
         <ul id="results"></ul>
         <div id="preview" aria-hidden="true"></div>

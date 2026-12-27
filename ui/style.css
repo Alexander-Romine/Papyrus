@@ -388,52 +388,6 @@ body.over-link #editor { cursor: pointer; }
 
 .saved-flag.show { opacity: 1; }
 
-/* ------------------------------ toast ------------------------------ */
-#toast {
-  position: fixed;
-  left: 50%;
-  bottom: 34px;
-  transform: translate(-50%, 12px);
-  background: var(--toast-bg);
-  color: var(--toast-fg);
-  font-size: 13px;
-  padding: 9px 16px;
-  border-radius: 999px;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.3s ease, transform 0.3s ease;
-  z-index: 40;
-  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.22);
-  max-width: 80vw;
-  text-align: center;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-#toast.show {
-  opacity: 0.96;
-  transform: translate(-50%, 0);
-}
-
-/* Only a toast that offers an action (Restore) catches clicks; plain
-   messages stay click-through. */
-#toast.action.show { pointer-events: auto; }
-
-#toast .toast-action {
-  border: none;
-  background: rgba(128, 128, 128, 0.28);
-  color: inherit;
-  font: inherit;
-  font-weight: 600;
-  padding: 3px 13px;
-  border-radius: 999px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-#toast .toast-action:hover { background: rgba(128, 128, 128, 0.5); }
-
 /* ------------------------------ overlays ------------------------------ */
 .overlay {
   position: fixed;
@@ -502,18 +456,6 @@ body.over-link #editor { cursor: pointer; }
   color: var(--accent);
 }
 
-.sw-empty-trash {
-  color: #c2413b;
-}
-
-:root[data-theme="dark"] .sw-empty-trash,
-:root[data-theme="purple-dark"] .sw-empty-trash,
-:root[data-theme="nord"] .sw-empty-trash {
-  color: #f08078;
-}
-
-.sw-empty-trash[hidden] { display: none; }
-
 .sw-actions {
   display: flex;
   align-items: center;
@@ -570,6 +512,52 @@ body.over-link #editor { cursor: pointer; }
   color: #f08078;
 }
 
+.note-ctx {
+  position: fixed;
+  z-index: 60;
+  min-width: 132px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.note-ctx.open {
+  display: flex;
+}
+
+.note-ctx-item {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.note-ctx-item:hover {
+  background: var(--hover);
+}
+
+.note-ctx-item.danger {
+  color: #b42318;
+}
+
+:root[data-theme="dark"] .note-ctx-item.danger,
+:root[data-theme="purple-dark"] .note-ctx-item.danger,
+:root[data-theme="nord"] .note-ctx-item.danger {
+  color: #f08078;
+}
+
 .sw-bulk {
   display: flex;
   align-items: center;
@@ -596,6 +584,14 @@ body.over-link #editor { cursor: pointer; }
 }
 
 /* Fixed height so the browser never jumps/expands while switching views. */
+.sw-error {
+  margin: 0;
+  padding: 4px 12px;
+  color: var(--text);
+  font-size: 0.85rem;
+}
+.sw-error:empty { display: none; }
+
 .sw-body {
   display: flex;
   height: min(440px, 60vh);
@@ -642,10 +638,7 @@ body.over-link #editor { cursor: pointer; }
   transition: background-color 0.1s ease;
 }
 
-/* Room on the right for the pin star or inline restore pill; checkboxes on the
-   left appear only while Select mode is active. */
 #results li[data-i] {
-  padding-right: 44px;
   content-visibility: auto;
   contain-intrinsic-size: auto 66px;
 }
@@ -686,32 +679,6 @@ body.over-link #editor { cursor: pointer; }
   background: var(--accent);
   border-color: var(--accent);
 }
-
-#results .pin {
-  position: absolute;
-  right: 7px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--faint);
-  font-size: 15px;
-  line-height: 1;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.12s ease;
-}
-
-#results li:hover .pin,
-#results li.sel .pin,
-#results li.pinned .pin { opacity: 1; }
-
-#results .pin:hover { background: var(--hover); color: var(--accent); }
-#results li.pinned .pin { color: var(--accent); }
 
 #results .row-restore {
   position: absolute;

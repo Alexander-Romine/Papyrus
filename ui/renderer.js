@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   // Papyrus renderer — sections below: themes · editor · images (draw, select,
-  // resize, caret steering) · notes & toasts · top bar · switcher · settings ·
+  // resize, caret steering) · notes · top bar · switcher · settings ·
   // fonts · wiring · lifecycle · boot. All I/O goes through window.slate
   // (preload.js on desktop, slate-http.js in a browser tab).
 
@@ -11,9 +11,9 @@
   const topbar = $('topbar');
   const counts = $('counts');
   const savedFlag = $('saved-flag');
-  const toastEl = $('toast');
   const switcher = $('switcher');
   const swTitleEl = $('sw-title');
+  const swError = $('sw-error');
   const swCloseBtn = $('sw-close');
   const results = $('results');
   const previewEl = $('preview');
@@ -21,7 +21,6 @@
   const bulkCountEl = $('bulk-count');
   const btnSelectMode = $('btn-select-mode');
   const btnTrashView = $('btn-trash-view');
-  const btnEmptyTrash = $('btn-empty-trash');
   const btnSelectAll = $('btn-select-all');
   const btnBulkPrimary = $('btn-bulk-primary');
   const btnBulkCancel = $('btn-bulk-cancel');
@@ -46,7 +45,6 @@
   let cursorTimer = null;
   let flashTimer = null;
   let topbarTimer = null;
-  let toastTimer = null;
   let items = [];
   let selected = 0;
   let listToken = 0;
@@ -1444,7 +1442,7 @@
       .then((dataUrl) => window.slate.saveImage(dataUrl).then((res) => ({ dataUrl, res })))
       .then(({ dataUrl, res }) => {
         if (!res || !res.ref) {
-          toast((res && res.error) || 'Could not save the image');
+          showEditorStatus((res && res.error) || 'Could not save the image');
           return;
         }
         // Measure the picture first so the reserved space matches it.
@@ -1459,10 +1457,10 @@
           imageMeta.set(ref, meta);
           placeImageRef(ref);
         };
-        probe.onerror = () => toast('Could not read the image');
+        probe.onerror = () => showEditorStatus('Could not read the image');
         probe.src = dataUrl;
       })
-      .catch(() => toast('Could not save the image'));
+      .catch(() => showEditorStatus('Could not save the image'));
   }
 
   function placeImageRef(ref) {
@@ -1510,12 +1508,8 @@
       `${words.toLocaleString()} ${words === 1 ? 'word' : 'words'} · ${raw.length.toLocaleString()} characters`;
   }
 
-  function flashSaved(explicit) {
-    if (explicit) {
-      toast('Saved');
-      return;
-    }
-    savedFlag.textContent = '\u2713 saved';
+  function showEditorStatus(message) {
+    savedFlag.textContent = message;
     savedFlag.classList.add('show');
     clearTimeout(flashTimer);
     flashTimer = setTimeout(() => savedFlag.classList.remove('show'), 1600);
@@ -1579,19 +1573,19 @@
             dirty = true;
             armFlushSafety();
           }
-          toast('Could not save note');
+          showEditorStatus('Could not save note');
           return;
         }
         previewCache.delete(fp);
         if (epoch === docEpoch) currentFilePath = fp;
-        flashSaved(!!explicit);
+        showEditorStatus('\u2713 saved');
       })
       .catch(() => {
         if (epoch === docEpoch) {
           dirty = true;
           armFlushSafety();
         }
-        toast('Could not save note');
+        showEditorStatus('Could not save note');
       });
   }
 
@@ -1656,45 +1650,13 @@
         }
       })
       .catch(() => {
-        if (epoch === docEpoch) toast('Could not open note');
+        if (epoch === docEpoch) showEditorStatus('Could not open note');
       });
   }
 
-  /* ------------------------------ counts & toasts ------------------------------ */
+  /* ------------------------------ counts ------------------------------ */
 
   const refreshCount = () => window.slate.listNotes().then((list) => list.length);
-
-  function hideToast() {
-    clearTimeout(toastTimer);
-    toastTimer = null;
-    toastEl.classList.remove('show');
-  }
-
-  // Plain message, or a message with one action button (Restore); only the
-  // action variant is clickable (see #toast.action in the stylesheet).
-  function toast(message, ms = 2600, action) {
-    clearTimeout(toastTimer);
-    toastEl.textContent = '';
-    const label = document.createElement('span');
-    label.textContent = message;
-    toastEl.appendChild(label);
-    if (action) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'toast-action';
-      btn.textContent = action.label;
-      btn.addEventListener('click', () => {
-        hideToast();
-        action.onClick();
-      });
-      toastEl.appendChild(btn);
-      toastEl.classList.add('action');
-    } else {
-      toastEl.classList.remove('action');
-    }
-    toastEl.classList.add('show');
-    toastTimer = setTimeout(hideToast, ms);
-  }
 
   /* ------------------------------ top bar ------------------------------ */
 
@@ -1735,7 +1697,7 @@
   // settings.json) and is shared by every surface; it is loaded once per
   // visit to the switcher so a pin toggled elsewhere shows up fresh.
   let swStatePromise = null;
-  let pinSet = new Set(); // mirror of state.pins, for the star in each row
+  let pinSet = new Set(); // mirror of state.pins, for note grouping and the context menu
 
   function switcherState() {
     if (!swStatePromise) {
@@ -1845,7 +1807,6 @@
     results.classList.toggle('trash-mode', trashView);
     if (btnSelectMode) btnSelectMode.setAttribute('aria-pressed', String(selectMode));
     if (btnTrashView) btnTrashView.setAttribute('aria-pressed', String(trashView));
-    if (btnEmptyTrash) btnEmptyTrash.hidden = !trashView || !items.length;
     swBulkEl.hidden = !selectMode;
     if (selectMode) {
       const n = checkedPaths.size;
@@ -1898,11 +1859,10 @@
       const checked = checkedPaths.has(n.filePath);
       const cls = [];
       if (i === selected) cls.push('sel');
-      if (pinned) cls.push('pinned');
       if (checked) cls.push('checked');
       const rightBtn = trashView
         ? `<button class="row-restore" type="button" tabindex="-1" title="Restore note">Restore</button>`
-        : `<button class="pin" type="button" tabindex="-1" title="${pinned ? 'Unpin' : 'Pin to top'}" aria-label="${pinned ? 'Unpin note' : 'Pin note'}">${pinned ? '★' : '☆'}</button>`;
+        : '';
       html.push(
         `<li data-i="${i}"${trashView ? '' : ' draggable="true"'}${cls.length ? ` class="${cls.join(' ')}"` : ''}>
           <span class="row-check" aria-hidden="true">${checked ? '✓' : ''}</span>
@@ -1920,6 +1880,7 @@
   }
 
   function refreshList(keepPath) {
+    swError.textContent = '';
     const token = ++listToken;
     const pending = trashView && window.slate.listTrash ? window.slate.listTrash() : window.slate.listNotes();
     Promise.all([pending, switcherState()]).then(([list, state]) => {
@@ -1996,6 +1957,7 @@
 
   function closeSwitcher() {
     if (!switcher.classList.contains('open')) return;
+    closeNoteCtx();
     switcher.classList.remove('open');
     switcher.setAttribute('aria-hidden', 'true');
     setSelectMode(false);
@@ -2039,10 +2001,9 @@
     if (!filePath) return;
     window.slate.restoreNote(filePath).then((restored) => {
       if (!restored) {
-        toast('Could not restore the note');
+        swError.textContent = 'Could not restore the note';
         return;
       }
-      toast('Restored');
       refreshList();
     });
   }
@@ -2054,10 +2015,9 @@
     fn.then((restored) => {
       const count = Array.isArray(restored) ? restored.length : 0;
       if (!count) {
-        toast('Could not restore notes');
+        swError.textContent = 'Could not restore notes';
         return;
       }
-      toast(count === 1 ? 'Restored 1 note' : `Restored ${count} notes`);
       setSelectMode(false);
       refreshList();
     });
@@ -2075,25 +2035,6 @@
       if (openWasDeleted) currentFilePath = null;
       setSelectMode(false);
       refreshList();
-      toast(moved.length === 1 ? 'Moved to trash' : `Moved ${moved.length} notes to trash`, 7000, {
-        label: 'Restore',
-        onClick: () => {
-          const rfn = window.slate.restoreNotes
-            ? window.slate.restoreNotes(moved)
-            : Promise.all(moved.map((p) => window.slate.restoreNote(p))).then((r) => r.filter(Boolean));
-          rfn.then((restored) => {
-            if (!restored || !restored.length) {
-              toast('Could not restore notes');
-              return;
-            }
-            toast(restored.length === 1 ? 'Restored' : `Restored ${restored.length} notes`);
-            refreshList();
-            if (openWasDeleted && restored.length === 1 && !dirty && currentFilePath === null) {
-              openNote(restored[0]);
-            }
-          });
-        },
-      });
     });
   }
 
@@ -2105,14 +2046,11 @@
         if (!ok) return;
         if (pinned) st.pins.push(note.filePath);
         else st.pins = st.pins.filter((p) => p !== note.filePath);
-        toast(pinned ? 'Pinned to top' : 'Unpinned', 1500);
         refreshList(note.filePath); // re-rank with this row still selected
       });
     });
   }
 
-  // Delete moves the note to trash (main process confirms first); the toast
-  // offers the way back.
   function deleteSelected() {
     if (selectMode) {
       if (checkedPaths.size) {
@@ -2236,11 +2174,6 @@
     window.slate.chooseFolder().then((res) => {
       if (!res || res.cancelled) return;
       refreshSettingsInfo();
-      if (res.mode === 'move') {
-        toast(`Notes folder changed: ${res.count} moved`);
-      } else {
-        toast(`Notes folder changed: old notes stay searchable`);
-      }
     });
   }
 
@@ -2482,7 +2415,10 @@
       e.preventDefault();
       openSwitcher();
     } else if (e.key === 'Escape') {
-      if (switcher.classList.contains('open')) {
+      if (noteCtxEl && noteCtxEl.classList.contains('open')) {
+        e.preventDefault();
+        closeNoteCtx();
+      } else if (switcher.classList.contains('open')) {
         e.preventDefault();
         if (selectMode) setSelectMode(false);
         else if (trashView) setTrashView(false);
@@ -2512,11 +2448,6 @@
     const li = e.target.closest('li[data-i]');
     if (!li) return;
     const i = Number(li.dataset.i);
-    if (e.target.closest('.pin')) {
-      selectIndex(i);
-      togglePin(items[i]);
-      return;
-    }
     if (e.target.closest('.row-restore')) {
       restoreOne(items[i].filePath);
       return;
@@ -2577,6 +2508,71 @@
     if (pinArea !== isPinned) togglePin(note);
   });
 
+  function closeNoteCtx() {
+    const menu = document.getElementById('note-ctx');
+    if (!menu || !menu.classList.contains('open')) return;
+    menu.classList.remove('open');
+    menu.setAttribute('aria-hidden', 'true');
+    ctxNote = null;
+  }
+
+  let ctxNote = null;
+  const noteCtxEl = document.getElementById('note-ctx');
+  const noteCtxPin = noteCtxEl?.querySelector('[data-action="pin"]');
+
+  results.addEventListener('contextmenu', (e) => {
+    if (trashView || !noteCtxEl) return;
+    const li = e.target.closest('li[data-i]');
+    if (!li) {
+      closeNoteCtx();
+      return;
+    }
+    e.preventDefault();
+    const i = Number(li.dataset.i);
+    const note = items[i];
+    if (!note) return;
+    selectIndex(i);
+    ctxNote = note;
+    if (noteCtxPin) noteCtxPin.textContent = pinSet.has(note.filePath) ? 'Unpin' : 'Pin to top';
+    noteCtxEl.classList.add('open');
+    noteCtxEl.setAttribute('aria-hidden', 'false');
+    const rect = noteCtxEl.getBoundingClientRect();
+    const x = Math.min(e.clientX, window.innerWidth - rect.width - 8);
+    const y = Math.min(e.clientY, window.innerHeight - rect.height - 8);
+    noteCtxEl.style.left = `${Math.max(8, x)}px`;
+    noteCtxEl.style.top = `${Math.max(8, y)}px`;
+  });
+
+  if (noteCtxEl) {
+    noteCtxEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-action]');
+      const note = ctxNote;
+      closeNoteCtx();
+      if (!btn || !note) return;
+      if (btn.dataset.action === 'pin') {
+        togglePin(note);
+      } else if (btn.dataset.action === 'duplicate') {
+        if (!window.slate.duplicateNote) return;
+        window.slate.duplicateNote(note.filePath).then((copyPath) => {
+          if (!copyPath) {
+            swError.textContent = 'Could not duplicate note';
+            return;
+          }
+          refreshList(copyPath);
+        });
+      } else if (btn.dataset.action === 'delete') {
+        deleteBatch([note.filePath]);
+      }
+    });
+  }
+
+  document.addEventListener('click', (e) => {
+    if (noteCtxEl && noteCtxEl.classList.contains('open') && !e.target.closest('#note-ctx')) {
+      closeNoteCtx();
+    }
+  });
+  results.addEventListener('scroll', closeNoteCtx, { passive: true });
+
   // Duplicate button inside the preview header.
   on(previewEl, 'click', (e) => {
     if (!e.target.closest('.p-dup')) return;
@@ -2584,10 +2580,9 @@
     if (!note || !window.slate.duplicateNote) return;
     window.slate.duplicateNote(note.filePath).then((copyPath) => {
       if (!copyPath) {
-        toast('Could not duplicate note');
+        swError.textContent = 'Could not duplicate note';
         return;
       }
-      toast('Duplicated note', 1600);
       refreshList(copyPath);
     });
   });
@@ -2596,14 +2591,6 @@
 
   on(btnSelectMode, 'click', () => {
     setSelectMode(!selectMode);
-  });
-
-  on(btnEmptyTrash, 'click', () => {
-    if (!trashView || !window.slate.emptyTrash) return;
-    window.slate.emptyTrash().then((n) => {
-      toast(n ? `Emptied ${n} ${n === 1 ? 'item' : 'items'}` : 'Trash is already empty', 2000);
-      refreshList();
-    });
   });
 
   on(btnTrashView, 'click', () => {
@@ -2623,10 +2610,7 @@
 
   on(btnCleanupOrphans, 'click', () => {
     if (!window.slate.cleanupOrphanImages) return;
-    window.slate.cleanupOrphanImages().then((n) => {
-      toast(n ? `Moved ${n} unused ${n === 1 ? 'image' : 'images'} to trash` : 'No unused images found');
-      refreshOrphanInfo();
-    });
+    window.slate.cleanupOrphanImages().then(() => refreshOrphanInfo());
   });
 
   on(btnSelectAll, 'click', () => {
@@ -2656,13 +2640,6 @@
     li.classList.add('sel');
     selected = i;
     updatePreview();
-  });
-
-  results.addEventListener('contextmenu', (e) => {
-    const li = e.target.closest('li[data-i]');
-    if (!li) return;
-    e.preventDefault();
-    window.slate.revealNote(items[Number(li.dataset.i)].filePath);
   });
 
   switcher.addEventListener('mousedown', (e) => {
@@ -2855,7 +2832,6 @@
         buildFontGrid();
         applyFont(entry.family, currentSize);
         window.slate.setPrefs({ importedFonts, font: entry.family });
-        toast('Font imported');
       });
     });
   }
