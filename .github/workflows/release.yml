@@ -31,13 +31,24 @@ jobs:
           projectPath: .
           tagName: v__VERSION__
           releaseName: "Papyrus v__VERSION__"
-          releaseBody: "See changes in this release."
+          releaseBody: |
+            - Right-click notes to pin or unpin, duplicate, or move them to Trash.
+            - Restore individual notes or selections from Trash.
+            - Added writing column width presets and custom theme support.
+            - Updated the desktop title bar, link rendering, clipboard behavior, and performance.
+            - Removed bottom notifications and the Empty trash button.
           releaseDraft: false
           prerelease: false
+
+      - name: Name portable executable
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          Copy-Item src-tauri/target/release/papyrus.exe "Papyrus-Portable-$version.exe"
 
       - name: Attach portable exe
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            src-tauri/target/release/papyrus.exe
+            Papyrus-Portable-*.exe
           generate_release_notes: true
