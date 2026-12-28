@@ -1293,3 +1293,5 @@ kbd {
   background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover { background-color: var(--muted); }
+
+#autostart-row[hidden] { display: none; }

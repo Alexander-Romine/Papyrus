@@ -11,7 +11,7 @@
   let localBaseUrl = null;
   invoke('get_settings')
     .then((s) => {
-      if (s && s.browserUrl) localBaseUrl = s.browserUrl;
+      if (s && s.platform === 'windows') localBaseUrl = s.browserUrl;
     })
     .catch(() => {});
 
@@ -61,7 +61,7 @@
         : invoke('read_font', { file }).then((b64) => (b64 && b64.length ? base64ToBytes(b64) : null)),
     getSettings: () =>
       invoke('get_settings').then((s) => {
-        if (s && s.browserUrl) localBaseUrl = s.browserUrl;
+        if (s && s.platform === 'windows') localBaseUrl = s.browserUrl;
         return s;
       }),
     setPrefs: (partial) => invoke('set_prefs', { partial }),

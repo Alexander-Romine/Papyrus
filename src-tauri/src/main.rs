@@ -388,19 +388,24 @@ fn main() {
                 std::thread::spawn(move || {
                     // Let any final in-flight save finish, then destroy WebView2 to free ~200+ MB RAM.
                     std::thread::sleep(std::time::Duration::from_millis(250));
-                    let _ = win_clone.destroy();
                     #[cfg(windows)]
-                    trim_working_set();
+                    {
+                        let _ = win_clone.destroy();
+                        trim_working_set();
+                    }
+                    #[cfg(not(windows))]
+                    win_clone.app_handle().exit(0);
                 });
                 api.prevent_close();
             }
         })
         .build(tauri::generate_context!())
         .expect("error while running Papyrus")
-        .run(|_app, event| {
+        .run(|_app, _event| {
             // Keep the process alive in the tray (and serving localhost:7331) when
             // the window is destroyed to free WebView2 memory.
-            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+            #[cfg(windows)]
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = _event {
                 if code.is_none() {
                     api.prevent_exit();
                 }

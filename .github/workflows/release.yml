@@ -1,7 +1,5 @@
 name: Release
 
-# Push a version tag (e.g. `git tag v1.5.0 && git push --tags`) and CI builds
-# the Windows NSIS installer and standalone executable for the GitHub Release.
 on:
   push:
     tags:
@@ -9,46 +7,99 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build:
-    runs-on: windows-latest
+  package:
+    name: Package for ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macOS
+            runner: macos-15
+            args: --target universal-apple-darwin --bundles dmg
+          - platform: Linux
+            runner: ubuntu-22.04
+            args: --bundles deb,appimage
+          - platform: Windows
+            runner: windows-latest
+            args: --bundles nsis,msi
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Build portable executable
-        working-directory: src-tauri
-        run: cargo build --release
+      - name: Install macOS Rust targets
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
-      - name: Build Windows installer (Tauri CLI)
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          projectPath: .
-          tagName: v__VERSION__
-          releaseName: "Papyrus v__VERSION__"
-          releaseBody: |
-            - Right-click notes to pin or unpin, duplicate, or move them to Trash.
-            - Restore individual notes or selections from Trash.
-            - Added writing column width presets and custom theme support.
-            - Updated the desktop title bar, link rendering, clipboard behavior, and performance.
-            - Removed bottom notifications and the Empty trash button.
-          releaseDraft: false
-          prerelease: false
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf xvfb dbus-x11
+
+      - name: Run Rust tests
+        run: cargo test --release --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: Build packages
+        run: npx --yes @tauri-apps/cli@2.13.1 build ${{ matrix.args }} -- --locked
+
+      - name: Smoke test macOS app
+        if: runner.os == 'macOS'
+        run: |
+          app="src-tauri/target/universal-apple-darwin/release/bundle/macos/Papyrus.app"
+          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/papyrus"
+          bash .github/smoke-test.sh "$app/Contents/MacOS/papyrus"
+
+      - name: Smoke test Linux app
+        if: runner.os == 'Linux'
+        run: dbus-run-session -- xvfb-run -a bash .github/smoke-test.sh src-tauri/target/release/papyrus
 
       - name: Name portable executable
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           Copy-Item src-tauri/target/release/papyrus.exe "Papyrus-Portable-$version.exe"
 
-      - name: Attach portable exe
-        uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v4
         with:
-          files: |
+          name: Papyrus-${{ matrix.platform }}
+          if-no-files-found: error
+          path: |
+            src-tauri/target/**/bundle/**/*.dmg
+            src-tauri/target/**/bundle/**/*.deb
+            src-tauri/target/**/bundle/**/*.AppImage
+            src-tauri/target/**/bundle/**/*.msi
+            src-tauri/target/**/bundle/**/*-setup.exe
             Papyrus-Portable-*.exe
-          generate_release_notes: true
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+      - name: Publish all packages together
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version=$(jq -r .version src-tauri/tauri.conf.json)
+          test "$RELEASE_TAG" = "v$version"
+          mapfile -d '' assets < <(find packages -type f -print0)
+          for extension in dmg deb AppImage msi; do
+            test -n "$(find packages -type f -name "*.$extension" -print -quit)"
+          done
+          test -n "$(find packages -type f -name '*-setup.exe' -print -quit)"
+          test -n "$(find packages -type f -name 'Papyrus-Portable-*.exe' -print -quit)"
+          gh release create "$RELEASE_TAG" "${assets[@]}" --verify-tag --title "Papyrus $RELEASE_TAG" --generate-notes

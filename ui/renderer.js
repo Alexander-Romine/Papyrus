@@ -2701,7 +2701,10 @@
     paintAutostart(next);
     window.slate.setPrefs({ launchOnStartup: next });
   });
-  window.slate.getSettings().then((s) => paintAutostart(s.launchOnStartup));
+  window.slate.getSettings().then((s) => {
+    $('autostart-row').hidden = s.platform !== 'windows';
+    paintAutostart(s.launchOnStartup);
+  });
 
   // Font family and size for the editor, stored with the other prefs so
   // the desktop window and every browser tab share them. Imported font

@@ -55,6 +55,7 @@ pub struct Settings {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsSnapshot {
+    pub platform: &'static str,
     pub notes_dir: String,
     pub legacy_dirs: Vec<String>,
     pub theme: Option<String>,
@@ -252,6 +253,7 @@ impl AppState {
         let s = self.settings.lock().unwrap().clone();
         let browser_url = self.browser_url.lock().unwrap().clone();
         SettingsSnapshot {
+            platform: std::env::consts::OS,
             notes_dir: s.notes_dir,
             legacy_dirs: s.legacy_dirs,
             theme: s.theme,
@@ -268,6 +270,7 @@ impl AppState {
 
     pub fn set_prefs(&self, partial: serde_json::Value) -> serde_json::Value {
         let mut changed = false;
+        #[allow(unused_mut)]
         let mut startup_changed = false;
         let mut s = self.settings.lock().unwrap();
 
@@ -303,6 +306,7 @@ impl AppState {
                     }
                 }
             }
+            #[cfg(windows)]
             if let Some(on) = obj.get("launchOnStartup").and_then(|v| v.as_bool()) {
                 if s.launch_on_startup != on {
                     s.launch_on_startup = on;
@@ -1078,7 +1082,11 @@ fn open_external(target: &str) {
             let _ = ShellExecuteW(0, op.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1);
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg(target).spawn();
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let _ = Command::new("xdg-open").arg(target).spawn();
     }
