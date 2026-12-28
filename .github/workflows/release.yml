@@ -80,10 +80,10 @@ jobs:
           name: Papyrus-${{ matrix.platform }}
           if-no-files-found: error
           path: |
-            src-tauri/target/**/bundle/**/*.dmg
-            src-tauri/target/**/bundle/**/*.deb
-            src-tauri/target/**/bundle/**/*.AppImage
-            src-tauri/target/**/bundle/**/*.msi
+            src-tauri/target/**/bundle/**/Papyrus_*.dmg
+            src-tauri/target/**/bundle/**/Papyrus_*.deb
+            src-tauri/target/**/bundle/**/Papyrus_*.AppImage
+            src-tauri/target/**/bundle/**/Papyrus_*.msi
             src-tauri/target/**/bundle/**/*-setup.exe
             Papyrus-Portable-*.exe
 
