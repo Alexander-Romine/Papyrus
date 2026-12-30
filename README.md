@@ -48,7 +48,7 @@ If you see a FUSE error, follow the [AppImage FUSE guide](https://docs.appimage.
 
 - Notes save atomically as plain `.txt` files 600ms after you pause typing
 - Paste or drop screenshots inline; images live in an `images` folder next to your notes
-- Visual Notes browser (`Ctrl+P`) grouped by **Pinned**, **Today**, **Yesterday**, and older dates — newest modified first
+- Visual Notes browser (`Ctrl+P`) grouped by **Pinned**, **Today**, **Yesterday**, and older dates, with the newest edits first
 - Right-click a note to pin or unpin, duplicate, or move it to Trash. Use **Select** mode to delete or restore multiple notes.
 - Settings (`Ctrl+,`) for themes, fonts (system, imported `.ttf/.otf/.woff/.woff2`), line spacing, writing column width, notes folder, and startup mode
 - On Windows, closed windows stay available in the system tray, and Settings can launch Papyrus when you sign in.
@@ -57,19 +57,19 @@ If you see a FUSE error, follow the [AppImage FUSE guide](https://docs.appimage.
 
 ## Shortcuts
 
-- `Ctrl+N` — New page
-- `Ctrl+P` — Notes browser
-- `Ctrl+,` — Settings
-- `Esc` — Close overlay
+- Press `Ctrl+N` to create a new page
+- Press `Ctrl+P` to open the Notes browser
+- Press `Ctrl+,` to open Settings
+- Press `Esc` to close an overlay
 
 On macOS, use Command for the Control shortcuts above.
 
 ## Structure
 
-- `ui/` — Vanilla HTML, CSS, and JavaScript frontend (`slate-tauri.js` for desktop IPC, `slate-http.js` for browser tabs)
-- `src-tauri/src/main.rs` — Tauri v2 window, tray icon, and IPC commands
-- `src-tauri/src/storage.rs` — Atomic notes storage, trash, pins/cursors, images, font parser, settings, and native dialogs
-- `src-tauri/src/server.rs` — Hardened embedded `127.0.0.1:7331+` server for browser access
+- `ui/` contains the vanilla HTML, CSS, and JavaScript frontend (`slate-tauri.js` for desktop IPC, `slate-http.js` for browser tabs)
+- `src-tauri/src/main.rs` handles the Tauri v2 window, tray icon, and IPC commands
+- `src-tauri/src/storage.rs` handles atomic notes storage, trash, pins/cursors, images, font parser, settings, and native dialogs
+- `src-tauri/src/server.rs` runs the embedded `127.0.0.1:7331+` server for browser access
 
 ## Build
 
